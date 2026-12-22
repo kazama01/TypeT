@@ -56,7 +56,7 @@ try:
         raise OSError('connection closed')
     vision_mode.set('RTX 5060')
     with patch.object(Path,'is_file',return_value=True),patch.object(Viewer,'call',request), \
-         patch.object(local_vision.subprocess,'check_output',return_value=b'Vulkan0: NVIDIA GeForce RTX 5060'), \
+         patch.object(local_vision,'probe_devices',return_value='Vulkan0: NVIDIA GeForce RTX 5060'), \
          patch.object(local_vision.subprocess,'Popen',side_effect=spawn):
         toggle_live()
         for _ in range(30):

@@ -10,19 +10,31 @@ try:
     pet.settings();pump()
     live=threading.Event()
     live.since=0;live.mode='Intel + OCR';live.visual=live.words=None;live.failed=False
-    first=Image.new('RGB',(480,320),'white')
-    second=Image.new('RGB',(480,320),'black')
-    received((live,first,1))
+    first=Image.new('RGB',(480,320),(255,0,0))
+    second=first.copy()
+    second.putpixel((1,1),(0,130,0))
+    assert first.convert('L').getpixel((1,1))==second.convert('L').getpixel((1,1))
+    start=time.monotonic()-2
+    received((live,first,start))
     for kind in ('Intel','OCR'):
-        report_vision((live,'old '+kind,1,None,kind,fingerprint(first)))
+        report_vision((live,'old '+kind,start,None,kind,fingerprint(first)))
     assert scene[0]=='old Intel\nold OCR'
-    received((live,second,2))
+    received((live,first,start+.5))
+    assert scene[1]==start
+    received((live,second,start+1))
     assert scene is None
-    report_vision((live,'current',2,None,'OCR',fingerprint(second)))
-    report_vision((live,'late',1,None,'Intel',fingerprint(first)))
+    report_vision((live,'current',start+1,None,'OCR',fingerprint(second)))
+    report_vision((live,'late',start,None,'Intel',fingerprint(first)))
     assert scene[0]=='current'
-    report_vision((live,'late',1,None,'OCR',fingerprint(first)))
+    report_vision((live,'late',start,None,'OCR',fingerprint(first)))
     assert scene[0]=='current'
+    with patch.object(time,'monotonic',return_value=start+SCENE_TTL+2):
+        refresh_scene(live)
+        assert scene is None
+    refresh_scene(live)
+    edited=second.copy();edited.putpixel((12,40),(0,0,0))
+    received((live,edited,start+2))
+    assert scene is None
     scene=('stale summary',time.monotonic())
     sync_live()
     assert str(screen['state'])=='normal'
@@ -37,6 +49,11 @@ try:
     assert shot is None and live is not None
     stop();end_live()
     field.insert(0,'private draft')
+    with patch.object(action_ui.messagebox,'askyesno',return_value=True),patch.object(action_ui,'capture_size',side_effect=ValueError()):
+        action_ui.dispatch(globals(),('look','Read the heading'))
+        pump(.55)
+        assert not busy and str(send['state'])=='normal' and field.get()=='private draft'
+        assert 'unavailable' in status['text']
     with patch.object(action_ui.messagebox,'askyesno',return_value=True):
         action_ui.dispatch(globals(),('look','Read the heading'),preserve_draft=True)
         pump(.55);idle()

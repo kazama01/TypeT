@@ -49,6 +49,7 @@ class Settings:
         if any(type(x)!=bool for x in (self.enabled,self.auto_stop,self.auto_send,self.enlarge_text)):raise ValueError()
         if type(self.mods)!=int or self.mods not in (1,2,3,5,6,7) or self.key not in KEYS:raise ValueError()
         if self.pause not in range(400,2600,100) or self.maximum not in (15,30,45,60):raise ValueError()
+        if type(self.live_scale)!=int or type(self.manual_scale)!=int:raise ValueError()
         if self.live_scale not in (50,75,100) or self.manual_scale not in (0,50,75,100):raise ValueError()
 
     def register(self,callback):

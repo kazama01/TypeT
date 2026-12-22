@@ -84,9 +84,13 @@ try:
     root.clipboard_append.assert_called_with('check the layout')
     assert actions.launch.call_count==2 and len(sent)==1
     task='Ask Skydive to keep this task for retry'
-    actions.launch.side_effect=OSError()
+    root.clipboard_clear.reset_mock()
+    root.clipboard_append.reset_mock()
+    actions.launch.side_effect=FileNotFoundError()
     run(task);idle()
     assert 'Could not open Skydive' in status['text']
+    root.clipboard_clear.assert_not_called()
+    root.clipboard_append.assert_not_called()
     assert field.get()==task and str(field['state'])=='normal'
     assert not actions.parse('Do not open Rider') and not actions.parse('What does take a screenshot mean?')
     print('PASS: all permissions, commands, local files, no command recursion')

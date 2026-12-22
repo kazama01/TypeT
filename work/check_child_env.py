@@ -24,6 +24,11 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
     with patch.object(subprocess,'Popen') as launch, patch.object(subprocess,'check_output') as probe:
         probe.return_value=b'[{"Name":"Notepad","AppID":"test"}]'
         actions.launch('notepad')
+        try:actions.launch('skydive')
+        except FileNotFoundError:pass
+        else:raise AssertionError('Unregistered app accepted')
+        assert launch.call_count==1
+        probe.return_value=b'{"Name":"Skydive","AppID":"OpenAI.Codex_2p2nqsd0c76g0!Skydive"}'
         actions.launch('skydive')
         check_env(probe.call_args)
         assert launch.call_count==2
@@ -32,12 +37,18 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
             viewer=local_vision.Viewer(threading.Event(),intel=intel)
             viewer.call=Mock(return_value={'status':'ok'})
             launch.return_value.poll.return_value=None
-            probe.reset_mock()
-            probe.side_effect=([b'Vulkan1: Intel',b'Vulkan0: Intel'] if intel
-                               else [b'Vulkan2: NVIDIA GeForce RTX 5060'])
+            launch.reset_mock()
+            outputs=iter([b'Vulkan1: Intel',b'Vulkan0: Intel'] if intel
+                         else [b'Vulkan2: NVIDIA GeForce RTX 5060'])
+            def spawn(args,**kw):
+                if '--list-devices' not in args:return launch.return_value
+                proc=Mock(returncode=0)
+                proc.communicate.return_value=(next(outputs),None)
+                return proc
+            launch.side_effect=spawn
             with patch.object(Path,'is_file',return_value=True):
                 viewer.start()
-            for call in probe.call_args_list:check_env(call)
+            for call in launch.call_args_list:check_env(call)
             env=check_env(launch.call_args)
             args=launch.call_args.args[0]
             assert args[args.index('--device')+1]==('Vulkan0' if intel else 'Vulkan2')
@@ -45,4 +56,24 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
             launch.return_value.poll.return_value=0
             viewer.stop.set()
     assert os.environ['CODEX_API_KEY']=='dummy'
-print('PASS: credentials isolated from Codex, desktop and GPU child processes')
+stop=threading.Event()
+blocked=threading.Event()
+proc=Mock()
+proc.poll.return_value=None
+def communicate(timeout=None):
+    if timeout is None:return b'',None
+    blocked.set()
+    stop.wait(timeout)
+    raise subprocess.TimeoutExpired('probe',timeout)
+proc.communicate.side_effect=communicate
+with patch.object(Path,'is_file',return_value=True),patch.object(subprocess,'Popen',return_value=proc) as launch:
+    viewer=local_vision.Viewer(stop,intel=True)
+    thread=threading.Thread(target=viewer.start)
+    thread.start()
+    assert blocked.wait(1)
+    stop.set();thread.join(1)
+    assert not thread.is_alive()
+    launch.assert_called_once()
+    proc.kill.assert_called_once()
+    assert proc.communicate.call_args.kwargs=={}
+print('PASS: credentials isolated, app registration checked, GPU probe cancelled and reaped')

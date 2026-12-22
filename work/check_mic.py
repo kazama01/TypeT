@@ -7,6 +7,30 @@ mic_settings.FILE=Path(scratch.name)/'mic.json'
 from dataclasses import asdict,replace
 from unittest.mock import patch
 import json
+import threading,time,ctypes
+from mic_control import MicKey
+entered=threading.Event()
+release=threading.Event()
+def blocked():
+    entered.set()
+    release.wait(4)
+old=MicKey(blocked,7,mic_settings.KEYS['F9'])
+assert old.active and ctypes.windll.user32.PostThreadMessageW(old.tid,0x312,1,0)
+assert entered.wait(1)
+switched=[]
+def rebind():
+    switched.append(mic_settings.apply(old,mic_settings.Settings(key='F10',mods=7),lambda:None))
+pending=threading.Thread(target=rebind)
+pending.start()
+try:
+    assert old.retiring.wait(1)
+    pending.join(.65)
+    assert pending.is_alive() and not switched
+finally:
+    release.set()
+    pending.join(2)
+assert not old.active and len(switched)==1
+switched[0].close()
 mic_settings.FILE.write_text(json.dumps(asdict(mic_settings.Settings(key='F9',mods=7))))
 spending.path=Path(scratch.name)/'usage.db'
 exec(Path('test_pet_controls.py').read_text(encoding='utf8').split('def fake(')[0])

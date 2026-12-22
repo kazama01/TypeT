@@ -117,13 +117,14 @@ def launch(name):
     # Never substitute user text into PowerShell or execute a user-supplied path.
     script='[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress'
     system=Path(os.environ['SystemRoot'])
-    if name=='skydive':
-        subprocess.Popen([str(system/'explorer.exe'),r'shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!Skydive'],env=child_env())
-        return 'Skydive · Give it your task directly'
     result=subprocess.check_output([str(system/'System32/WindowsPowerShell/v1.0/powershell.exe'),'-NoProfile','-NonInteractive','-Command',script],
         creationflags=subprocess.CREATE_NO_WINDOW,timeout=12,env=child_env())
-    apps=json.loads(result.decode('utf-8-sig'))
-    matches=[a for a in apps if re.fullmatch(APPS[name],a['Name'],re.I)]
+    apps=json.loads(result.decode('utf-8-sig') or '[]')
+    if isinstance(apps,dict):apps=[apps]
+    if name=='skydive':
+        matches=[a for a in apps if a.get('AppID')=='OpenAI.Codex_2p2nqsd0c76g0!Skydive']
+    else:
+        matches=[a for a in apps if re.fullmatch(APPS[name],a['Name'],re.I)]
     if not matches:raise FileNotFoundError()
     app=matches[0]
     subprocess.Popen([str(system/'explorer.exe'),'shell:AppsFolder\\'+app['AppID']],env=child_env())

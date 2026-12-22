@@ -3,6 +3,8 @@ from unittest.mock import patch
 from openai import APITimeoutError,APIConnectionError
 import httpx2
 import routing
+import json
+import actions
 
 request=httpx2.Request('POST','https://example.invalid/')
 with patch.object(routing,'configured_key',return_value='test'), \
@@ -22,4 +24,20 @@ with patch.object(routing,'configured_key',return_value='test'), \
         create.side_effect=error
         assert routing.deliver('codex','test',None,False)==([], 'Codex fallback')
     assert codex.call_count==3
+    for key in ('test',None):
+        with patch.object(routing,'configured_key',return_value=key):
+            def select(*args,schema,**kwargs):
+                choices=json.loads(schema.read_text())['properties']['selection']['anyOf']
+                assert len(choices)==3
+                return json.dumps(dict(selection=dict(name='request_command',arguments=dict(action='copy',argument=''))))
+            codex.side_effect=select
+            text='Put your previous answer on the clipboard.'
+            args,route=routing.deliver('codex',text,None,False,commands=True,allow_screen=True)
+            assert route=='Command requested' and actions.interpret(args,text)==(('copy',''),True)
+            codex.side_effect=None
+            codex.return_value='{"selection":{"name":"request_current_screen","arguments":{}}}'
+            assert routing.deliver('codex','read my screen',None,False,allow_screen=True)==(None,'Screen requested')
+            try:routing.deliver('codex','hello',None,False,commands=True)
+            except ValueError:pass
+            else:raise AssertionError('Disabled screen selection was accepted')
 print('PASS: no second submission after timeout, connection failure or server error')

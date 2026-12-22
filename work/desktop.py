@@ -206,14 +206,16 @@ def end_live(reason=None):
     liveinfo.config(text=reason or hint,fg=ink,cursor='')
     sync_live()
 
+SCENE_TTL=12
 def refresh_scene(token):
     global scene
     scene=None
     if latest is None:return
     # Keep each worker's cache, but share only results matching the current frame.
-    parts=[item[0] for item in (token.visual,token.words)
-           if item and not changed(item[1],latest[2])]
-    if parts:scene=('\n'.join(parts),latest[1])
+    cutoff=time.monotonic()-SCENE_TTL
+    parts=[item for item in (token.visual,token.words)
+           if item and item[2]>=cutoff and not changed(item[1],latest[2])]
+    if parts:scene=('\n'.join(item[0] for item in parts),min(item[2] for item in parts))
 
 def report_vision(result):
     token,text,when,error,kind,mark=result
@@ -251,6 +253,7 @@ def read_scene(event=None):
     token=live
     def tick():
         if live is not token:win.destroy();return
+        refresh_scene(token)
         caption.config(text=scene[0] if scene else 'Reading the screen locally…')
         win.after(350,tick)
     tick()
@@ -259,12 +262,12 @@ liveinfo.bind('<Button-1>',read_scene)
 
 def received(pair):
     global latest
-    token,frame,stamp=pair
+    token,frame,stamp,*marks=pair
     if token is not live:return
     if frame is not None and stamp<token.since:return
     if frame is None:
         end_live('Capture failed. Local vision stopped.');return
-    latest=(frame,stamp,fingerprint(frame))
+    latest=(frame,stamp,marks[0] if marks else fingerprint(frame))
     refresh_scene(token)
     mini.photo=ImageTk.PhotoImage(frame.resize((112,max(1,round(112*frame.height/frame.width))),Image.Resampling.BILINEAR))
     mini.config(image=mini.photo,cursor='hand2')
@@ -275,10 +278,11 @@ def watch(token):
         try:
             when=time.monotonic()
             image=capture_size(ImageGrab.grab(all_screens=False),prefs.live_scale)
+            mark=fingerprint(image)
         except Exception:
             events.put((received,(token,None,0)));return
         if token.is_set():return
-        events.put((received,(token,image,when)))
+        events.put((received,(token,image,when,mark)))
         if token.wait(.48):return
 
 gpu_session=threading.Lock()
@@ -291,6 +295,7 @@ def observe(token,kind):
     viewer=None
     previous=None
     previous_capture=None
+    previous_stamp=0
     try:
         if token.is_set():return
         if text_only:
@@ -306,13 +311,14 @@ def observe(token,kind):
             frame,stamp,mark=source
             capture_id=(frame.size,token.since)
             if stamp<token.since:continue
-            if capture_id!=previous_capture or changed(previous,mark):
+            if capture_id!=previous_capture or changed(previous,mark) or stamp-previous_stamp>=SCENE_TTL/2:
                 if text_only and prefs.enlarge_text:
                     from text_reader import enlarge_for_ocr
                     frame=enlarge_for_ocr(frame)
                 description=viewer.describe(frame)
                 if token.is_set():break
                 previous_capture=capture_id
+                previous_stamp=stamp
                 previous=mark
                 events.put((report_vision,(token,description,stamp,None,kind,mark)))
                 token.wait(.32 if text_only or kind=="Intel" else 1.0)
@@ -640,6 +646,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
     stop();image=shot if direct_image is None else direct_image
     summary=None
     if live is not None and image is None and not web:
+        refresh_scene(live)
         current=scene
         if not current and use_astra:
             update('Still reading locally. Press Send when the view is ready.');return

@@ -76,16 +76,17 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         visible=[w for w in windows if w.winfo_ismapped()]
         for w in visible:w.withdraw()
         def grab():
-            try:im=ImageGrab.grab(all_screens=False).convert('RGB')
+            try:
+                im=ImageGrab.grab(all_screens=False).convert('RGB')
+                if kind=='look':im=capture_size(im,g['prefs'].manual_scale)
             except Exception:update('Screen capture unavailable.');return
             finally:
                 for w in reversed(visible):w.deiconify()
             if kind=='save':
                 save_png(im)
             else:
-                image=capture_size(im,g['prefs'].manual_scale)
                 update('Screen ready')
-                g['submit'](direct_image=image,screen_question=arg or 'What do you see on my screen?',
+                g['submit'](direct_image=im,screen_question=arg or 'What do you see on my screen?',
                             on_screen_success=clear_submitted)
         root.after(250,grab)
     elif kind=='handoff':

@@ -4,6 +4,10 @@ from dataclasses import replace
 scratch=tempfile.TemporaryDirectory()
 ms.FILE=Path(scratch.name)/'config.json'
 assert ms.load()==ms.Settings()
+for key in ('live_scale','manual_scale'):
+    ms.FILE.write_text(ms.json.dumps({**ms.asdict(ms.Settings()),key:75.0}))
+    warnings=[]
+    assert type(getattr(ms.load(warnings.append),key)) is int and warnings
 for content in ('{','{}','null','{"permissions":false}','{"enabled":false}'):
     ms.FILE.write_text(content)
     warnings=[]

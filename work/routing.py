@@ -1,6 +1,6 @@
 """Explicit, single-turn Astra routing. Never pass API credentials to the Codex process."""
 from child_env import child_env
-import base64,json,re,subprocess,threading
+import base64,json,re,subprocess,threading,tempfile
 from pathlib import Path
 from dotenv import dotenv_values
 import spending
@@ -20,13 +20,13 @@ def configured_key():
     if not KEY_FILE.is_file():return None
     return dotenv_values(KEY_FILE,interpolate=False).get('OPENAI_API_KEY') or None
 
-def codex(cli,prompt,model,image=None,fast=False):
+def codex(cli,prompt,model,image=None,fast=False,*,schema='mixed_reply.json'):
     args=[cli,'exec','-m',model,'-c','service_tier="priority"' if fast else 'service_tier="default"',
           '--disable','plugins','--ephemeral','--ignore-user-config','--skip-git-repo-check','-s','read-only',
           '-c','features.shell_tool=false','-c','features.apps=false','-c',
           'model_reasoning_effort="medium"' if model==ASTRA else 'model_reasoning_effort="low"']
     args+=['-c','web_search="disabled"']
-    if model==LUNA:args+=['--output-schema','mixed_reply.json']
+    if model==LUNA:args+=['--output-schema',str(schema)]
     if image:args+=['--image',str(image)]
     env=child_env()
     result=subprocess.run(args+['-'],cwd=BASE/'chat',input=prompt.encode(),capture_output=True,
@@ -95,23 +95,47 @@ class UncertainDelivery(RuntimeError):
     def __init__(self):
         super().__init__('API outcome unknown · Possible charge · No automatic retry')
 
+def codex_selection(cli,prompt,fast,allowed,policy):
+    # Codex emits a selection as data. Only the desktop dispatcher can act on it.
+    choices=[]
+    for tool in allowed:
+        choices.append(dict(type='object',additionalProperties=False,required=['name','arguments'],
+                            properties=dict(name=dict(type='string',enum=[tool['name']]),
+                                            arguments=tool['parameters'])))
+    schema=dict(type='object',additionalProperties=False,required=['selection'],
+                properties=dict(selection=dict(anyOf=choices)))
+    instructions=policy+'\nReturn the selected function name and arguments as JSON only. Do not execute it.\n'
+    with tempfile.TemporaryDirectory(prefix='TypeT-routing-') as tmp:
+        path=Path(tmp)/'selection.json'
+        path.write_text(json.dumps(schema),encoding='utf8')
+        selection=json.loads(codex(cli,instructions+prompt,LUNA,fast=fast,schema=path))['selection']
+    return selection['name'],selection['arguments']
+
+def unpack_selection(name,args,allowed,label):
+    if not isinstance(args,dict) or name not in {tool['name'] for tool in allowed}:
+        raise ValueError('Unexpected tool request')
+    if name=='request_current_screen' and args=={}:return None,'Screen requested'
+    if name=='request_command':return args,'Command requested'
+    if name=='speak_reply':return args['parts'],label
+    raise ValueError('Unexpected tool request')
+
 def deliver(cli,prompt,image,fast,*,api_only=False,allow_screen=False,commands=False):
     key=configured_key()
+    tools_enabled=(commands or allow_screen) and image is None
+    allowed=[REPLY_TOOL]
+    policy=''
+    if commands:
+        import actions
+        allowed.append(COMMAND_TOOL)
+        policy=COMMAND_POLICY.replace('APP_NAMES',', '.join(actions.APPS))
+    if allow_screen:
+        allowed.append(SCREEN_TOOL)
+        policy+=SCREEN_POLICY
     if key:
         content=[dict(type='input_text',text=prompt)]
         if image:
             enc=base64.b64encode(Path(image).read_bytes()).decode('ascii')
             content.append(dict(type='input_image',image_url='data:image/png;base64,'+enc))
-        tools_enabled=(commands or allow_screen) and image is None
-        allowed=[REPLY_TOOL]
-        policy=''
-        if commands:
-            import actions
-            allowed.append(COMMAND_TOOL)
-            policy=COMMAND_POLICY.replace('APP_NAMES',', '.join(actions.APPS))
-        if allow_screen:
-            allowed.append(SCREEN_TOOL)
-            policy+=SCREEN_POLICY
         options=(dict(tools=allowed,tool_choice='required',parallel_tool_calls=False,instructions=policy)
                  if tools_enabled else dict(text={'format':dict(type='json_schema',name='type_t',strict=True,schema=SCHEMA)}))
         try:
@@ -131,11 +155,12 @@ def deliver(cli,prompt,image,fast,*,api_only=False,allow_screen=False,commands=F
                 if len(calls)!=1 or result.status!='completed':raise ValueError('Missing tool selection')
                 call=calls[0]
                 args=json.loads(call.arguments)
-                if allow_screen and call.name=='request_current_screen' and args=={}:return None,'Screen requested'
-                if commands and call.name=='request_command' and isinstance(args,dict):return args,'Command requested'
-                if call.name=='speak_reply':return args['parts'],'Luna API'
-                raise ValueError('Unexpected tool request')
+                return unpack_selection(call.name,args,allowed,'Luna API')
             return json.loads(result.output_text)['parts'],'Luna API'
     if api_only:raise RuntimeError('Luna unavailable')
+    label='Codex fallback' if key else 'Codex Luna'
+    if tools_enabled:
+        name,args=codex_selection(cli,prompt,fast,allowed,policy)
+        return unpack_selection(name,args,allowed,label)
     raw=codex(cli,prompt,LUNA,image,fast)
-    return json.loads(raw)['parts'],('Codex fallback' if key else 'Codex Luna')
+    return json.loads(raw)['parts'],label

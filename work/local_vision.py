@@ -2,7 +2,8 @@
 from child_env import child_env
 import base64,io,json,re,secrets,socket,subprocess,threading,time,urllib.request
 from pathlib import Path
-from PIL import Image,ImageChops,ImageStat
+from PIL import Image
+from hashlib import sha256
 
 BASE=Path(__file__).resolve().parent/'vision'
 EXE=BASE/'runtime'/'llama-server.exe'
@@ -23,11 +24,28 @@ def capture_size(image,percent):
 def quarter(image):
     return capture_size(image,50)
 def fingerprint(im):
-    return im.convert('L').resize((320,200),Image.Resampling.BILINEAR)
+    return im.size,im.mode,sha256(im.tobytes()).digest()
 def changed(a,b):
-    if a is None:return True
-    diff=ImageChops.difference(a,b)
-    return ImageStat.Stat(diff).mean[0]>1.8 or sum(diff.histogram()[24:])>28
+    return a!=b
+
+def probe_devices(stop,options):
+    if stop.is_set():return None
+    proc=subprocess.Popen([str(EXE),'--list-devices'],stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT,**options)
+    deadline=time.monotonic()+15
+    drained=False
+    try:
+        while not stop.is_set():
+            if time.monotonic()>=deadline:raise TimeoutError('GPU discovery timed out')
+            try:output,_=proc.communicate(timeout=.1)
+            except subprocess.TimeoutExpired:continue
+            drained=True
+            if proc.returncode:raise RuntimeError('GPU discovery failed')
+            return output.decode(errors='replace') if not stop.is_set() else None
+    finally:
+        if not drained:
+            if proc.poll() is None:proc.kill()
+            proc.communicate()
 
 class Viewer:
     def __init__(self,stop,intel=False):
@@ -43,14 +61,16 @@ class Viewer:
     def start(self,log=subprocess.DEVNULL):
         if not all(x.is_file() for x in (EXE,MODEL,PROJ)):raise FileNotFoundError()
         options=dict(env=child_env(),cwd=str(BASE),creationflags=subprocess.CREATE_NO_WINDOW,stdin=subprocess.DEVNULL)
-        def available():
-            return subprocess.check_output([str(EXE),'--list-devices'],stderr=subprocess.STDOUT,timeout=15,**options).decode(errors='replace')
         pattern=r'Vulkan(\d+): Intel' if self.intel else r'Vulkan(\d+): NVIDIA [^\r\n]*RTX 5060'
-        match=re.search(pattern,available())
+        devices=probe_devices(self.stop,options)
+        if devices is None:return
+        match=re.search(pattern,devices)
         if not match:raise RuntimeError('GPU unavailable')
         if self.intel:
             options['env']=dict(options['env'],GGML_VK_VISIBLE_DEVICES=match[1])
-            match=re.search(pattern,available())
+            devices=probe_devices(self.stop,options)
+            if devices is None:return
+            match=re.search(pattern,devices)
             if not match:raise RuntimeError('Intel unavailable')
         device='Vulkan'+match[1]
         tuning=(['-b','96','-ub','48','-ctk','f16','-ctv','f16','-fa','off'] if self.intel

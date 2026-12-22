@@ -41,6 +41,7 @@ class MicKey:
     def __init__(self,callback,modifiers=3,key=0x54):
         self.combo=(modifiers,key)
         self.ready=threading.Event()
+        self.retiring=threading.Event()
         self.active=False
         if not key:return
         self.thread=threading.Thread(target=self.run,args=(callback,),daemon=True)
@@ -57,13 +58,20 @@ class MicKey:
         self.ready.set()
         if not self.active:return
         try:
-            while user.GetMessageW(ctypes.byref(msg),None,0,0)>0:
-                if msg.message==0x312 and msg.wParam==1:callback()
+            while not self.retiring.is_set():
+                # Bound the wait even if Windows cannot post the wake-up message.
+                if not user.PeekMessageW(ctypes.byref(msg),None,0,0,1):
+                    user.MsgWaitForMultipleObjects(0,None,False,250,0x04ff)
+                    continue
+                if msg.message==0x12:break
+                if msg.message==0x312 and msg.wParam==1 and not self.retiring.is_set():callback()
         finally:
             user.UnregisterHotKey(None,1)
             self.active=False
 
     def close(self):
+        self.retiring.set()
         if self.active:
             ctypes.windll.user32.PostThreadMessageW(self.tid,0x12,0,0)
-            self.thread.join(.5)
+            # Wait for UnregisterHotKey and thread exit before publishing a replacement.
+            self.thread.join()
