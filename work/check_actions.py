@@ -1,6 +1,6 @@
 from pathlib import Path
 exec(Path('check_preferences.py').read_text(encoding='utf8').split('try:\n    w=preferences')[0])
-from unittest.mock import Mock
+from unittest.mock import Mock,patch
 from PIL import Image
 base=Path(scratch.name)
 actions.folder=lambda name:base/name
@@ -43,6 +43,19 @@ try:
             assert messagebox.askyesno.call_count==len(actions.ACTIONS)
             assert not actions.launch.called and not actions.volume.called and not actions.click.called
             assert not root.clipboard_clear.called and not action_ui.ImageGrab.grab.called and not sent
+    for action,arg in [('open','Notepad'),('save',''),('click',''),('volume','down'),('copy','')]:
+        request=dict(action=action,argument=arg)
+        for original in ('Do not open Notepad.', 'What does this window say?'):
+            operation,confirm=actions.interpret(request,original)
+            assert confirm
+    assert not actions.interpret(dict(action='open',argument='Notepad'),'Open Notepad')[1]
+    assert actions.interpret(dict(action='open',argument='Notepad'),'Open Rider')[1]
+    with patch.object(engine,'reply',return_value=dict(command=dict(action='open',argument='Notepad'))):
+        for question in ('Do not open Notepad.', 'What does this window say?'):
+            messagebox.askyesno.reset_mock()
+            run(question);idle()
+            messagebox.askyesno.assert_called_once()
+            assert not actions.launch.called
     run('Take a screenshot');pump(.55);idle()
     assert len(list(base.rglob('*.png')))==1 and not sent and not field.get()
     run('Open Skydive');idle();actions.launch.assert_called_once_with('skydive')

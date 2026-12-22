@@ -3,8 +3,19 @@ from pathlib import Path
 from dataclasses import replace
 scratch=tempfile.TemporaryDirectory()
 ms.FILE=Path(scratch.name)/'config.json'
+assert ms.load()==ms.Settings()
+for content in ('{','{}','null','{"permissions":false}','{"enabled":false}'):
+    ms.FILE.write_text(content)
+    warnings=[]
+    recovered=ms.load(warnings.append)
+    assert warnings and set(recovered.permissions.values())=={'Blocked'}
+    assert not recovered.enabled and not recovered.auto_send and recovered.idle_mode=='Off' and recovered.web_mode=='Blocked'
+ms.FILE.write_text('{"permissions":{"save":"Blocked","copy":"Ask first"},"pause":-1,"auto_send":false}')
+recovered=ms.load()
+assert recovered.permissions['save']=='Blocked' and recovered.permissions['copy']=='Ask first'
+assert not recovered.auto_send and recovered.pause==900
 ms.Settings(enabled=False)
-ms.FILE.write_text('{"enabled":false}')
+ms.FILE.write_text(ms.json.dumps(ms.asdict(ms.Settings(enabled=False))))
 exec(Path('test_pet_controls.py').read_text(encoding='utf8').split('def fake(')[0])
 def widgets(w):
     for child in w.winfo_children():

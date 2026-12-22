@@ -8,6 +8,8 @@
 /work/chat/*
 !/work/chat/mixed_reply.json
 !/work/requirements.txt
+!/work/child_env.py
+!/work/check_child_env.py
 !/work/acknowledgments.py
 !/work/action_ui.py
 !/work/actions.py

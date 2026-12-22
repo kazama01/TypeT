@@ -1,0 +1,46 @@
+"""Exercise subprocess boundaries without starting apps, GPU servers or Codex."""
+import os
+import subprocess
+import threading
+from pathlib import Path
+from unittest.mock import Mock,patch
+
+import actions
+import local_vision
+import routing
+
+
+def check_env(call):
+    env=call.kwargs['env']
+    assert not any(k.upper().startswith(('OPENAI_','CODEX_API_KEY')) for k in env)
+    assert env['PATH']==os.environ['PATH']
+    return env
+
+
+with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_API_KEY='dummy'):
+    with patch.object(subprocess,'run',return_value=Mock(returncode=0,stdout=b'ok')) as run:
+        assert routing.codex('codex','test',routing.ASTRA)=='ok'
+        check_env(run.call_args)
+    with patch.object(subprocess,'Popen') as launch, patch.object(subprocess,'check_output') as probe:
+        probe.return_value=b'[{"Name":"Notepad","AppID":"test"}]'
+        actions.launch('notepad')
+        actions.launch('skydive')
+        check_env(probe.call_args)
+        assert launch.call_count==2
+        for call in launch.call_args_list:check_env(call)
+        for intel in (True,False):
+            viewer=local_vision.Viewer(threading.Event(),intel=intel)
+            viewer.call=Mock(return_value={'status':'ok'})
+            launch.return_value.poll.return_value=None
+            probe.reset_mock()
+            probe.side_effect=([b'Vulkan1: Intel',b'Vulkan0: Intel'] if intel
+                               else [b'Vulkan2: NVIDIA GeForce RTX 5060'])
+            with patch.object(Path,'is_file',return_value=True):
+                viewer.start()
+            for call in probe.call_args_list:check_env(call)
+            env=check_env(launch.call_args)
+            args=launch.call_args.args[0]
+            assert args[args.index('--device')+1]==('Vulkan0' if intel else 'Vulkan2')
+            if intel:assert env['GGML_VK_VISIBLE_DEVICES']=='1'
+    assert os.environ['CODEX_API_KEY']=='dummy'
+print('PASS: credentials isolated from Codex, desktop and GPU child processes')

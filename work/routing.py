@@ -1,5 +1,6 @@
 """Explicit, single-turn Astra routing. Never pass API credentials to the Codex process."""
-import base64,json,os,re,subprocess,threading
+from child_env import child_env
+import base64,json,re,subprocess,threading
 from pathlib import Path
 from dotenv import dotenv_values
 import spending
@@ -27,7 +28,7 @@ def codex(cli,prompt,model,image=None,fast=False):
     args+=['-c','web_search="disabled"']
     if model==LUNA:args+=['--output-schema','mixed_reply.json']
     if image:args+=['--image',str(image)]
-    env={k:v for k,v in os.environ.items() if not k.upper().startswith('OPENAI_')}
+    env=child_env()
     result=subprocess.run(args+['-'],cwd=BASE/'chat',input=prompt.encode(),capture_output=True,
         env=env,timeout=150 if model==ASTRA else 90,creationflags=subprocess.CREATE_NO_WINDOW)
     if result.returncode or not result.stdout.strip():raise RuntimeError('Codex unavailable')

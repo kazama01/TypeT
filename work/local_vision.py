@@ -1,5 +1,6 @@
 """GPU-only local screen descriptions. The server lives only during Live Screen."""
-import base64,io,json,os,re,secrets,socket,subprocess,threading,time,urllib.request
+from child_env import child_env
+import base64,io,json,re,secrets,socket,subprocess,threading,time,urllib.request
 from pathlib import Path
 from PIL import Image,ImageChops,ImageStat
 
@@ -41,14 +42,14 @@ class Viewer:
         with self.http.open(req,timeout=timeout) as r:return json.load(r)
     def start(self,log=subprocess.DEVNULL):
         if not all(x.is_file() for x in (EXE,MODEL,PROJ)):raise FileNotFoundError()
-        options=dict(cwd=str(BASE),creationflags=subprocess.CREATE_NO_WINDOW,stdin=subprocess.DEVNULL)
+        options=dict(env=child_env(),cwd=str(BASE),creationflags=subprocess.CREATE_NO_WINDOW,stdin=subprocess.DEVNULL)
         def available():
             return subprocess.check_output([str(EXE),'--list-devices'],stderr=subprocess.STDOUT,timeout=15,**options).decode(errors='replace')
         pattern=r'Vulkan(\d+): Intel' if self.intel else r'Vulkan(\d+): NVIDIA [^\r\n]*RTX 5060'
         match=re.search(pattern,available())
         if not match:raise RuntimeError('GPU unavailable')
         if self.intel:
-            options['env']=dict(os.environ,GGML_VK_VISIBLE_DEVICES=match[1])
+            options['env']=dict(options['env'],GGML_VK_VISIBLE_DEVICES=match[1])
             match=re.search(pattern,available())
             if not match:raise RuntimeError('Intel unavailable')
         device='Vulkan'+match[1]

@@ -81,8 +81,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
             else:
                 image=capture_size(im,g['prefs'].manual_scale)
                 update('Screen ready')
-                field.insert(0,arg or 'What do you see on my screen?')
-                g['submit'](direct_image=image)
+                g['submit'](direct_image=image,screen_question=arg or 'What do you see on my screen?')
         root.after(250,grab)
     elif kind=='handoff':
         update('Opening Skydive…',True)

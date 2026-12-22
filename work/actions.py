@@ -3,6 +3,7 @@ import ctypes as ct
 from ctypes import wintypes as w
 import datetime,json,os,re,subprocess,time,winreg
 from pathlib import Path
+from child_env import child_env
 
 LEVELS=('Automatic','Ask first','Blocked')
 ACTIONS={
@@ -62,14 +63,17 @@ def interpret(args,original):
     arg=args.get('argument')
     if not isinstance(arg,str) or any(ord(c)<32 for c in arg):raise ValueError('Invalid argument')
     arg=arg.strip()
-    if name in ('save','copy','click'):return (name,''),False
+    def checked(value):
+        operation=(name,value)
+        return operation,parse(original)!=operation
+    if name in ('save','copy','click'):return checked('')
     if name=='open':
         key=ALIASES.get(arg.casefold(),arg.casefold())
-        if key in APPS:return (name,key),False
-    if name=='volume' and arg in ('up','down'):return (name,arg),False
+        if key in APPS:return checked(key)
+    if name=='volume' and arg in ('up','down'):return checked(arg)
     limits={'find':120,'type':500,'note':500,'handoff':900}
     if name in limits and len(arg)<=limits[name] and (arg or name=='find'):
-        return (name,arg),bool(arg and arg not in original)
+        return checked(arg)
     raise ValueError('Unknown or unsupported desktop operation')
 
 def folder(name):
@@ -114,15 +118,15 @@ def launch(name):
     script='[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress'
     system=Path(os.environ['SystemRoot'])
     if name=='skydive':
-        subprocess.Popen([str(system/'explorer.exe'),r'shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!Skydive'])
+        subprocess.Popen([str(system/'explorer.exe'),r'shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!Skydive'],env=child_env())
         return 'Skydive · Give it your task directly'
     result=subprocess.check_output([str(system/'System32/WindowsPowerShell/v1.0/powershell.exe'),'-NoProfile','-NonInteractive','-Command',script],
-        creationflags=subprocess.CREATE_NO_WINDOW,timeout=12)
+        creationflags=subprocess.CREATE_NO_WINDOW,timeout=12,env=child_env())
     apps=json.loads(result.decode('utf-8-sig'))
     matches=[a for a in apps if re.fullmatch(APPS[name],a['Name'],re.I)]
     if not matches:raise FileNotFoundError()
     app=matches[0]
-    subprocess.Popen([str(system/'explorer.exe'),'shell:AppsFolder\\'+app['AppID']])
+    subprocess.Popen([str(system/'explorer.exe'),'shell:AppsFolder\\'+app['AppID']],env=child_env())
     return app['Name']
 
 user=ct.WinDLL('user32',use_last_error=True)

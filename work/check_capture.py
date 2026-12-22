@@ -1,6 +1,6 @@
 from pathlib import Path
 exec(Path('check_preferences.py').read_text(encoding='utf8').split('try:\n    w=preferences')[0])
-from unittest.mock import Mock
+from unittest.mock import Mock,patch
 from PIL import Image
 base=Path(scratch.name)
 actions.folder=lambda name:base/name
@@ -9,6 +9,20 @@ sd.play=Mock()
 try:
     pet.settings();pump()
     live=threading.Event()
+    live.since=0;live.mode='Intel + OCR';live.visual=live.words=None;live.failed=False
+    first=Image.new('RGB',(480,320),'white')
+    second=Image.new('RGB',(480,320),'black')
+    received((live,first,1))
+    for kind in ('Intel','OCR'):
+        report_vision((live,'old '+kind,1,None,kind,fingerprint(first)))
+    assert scene[0]=='old Intel\nold OCR'
+    received((live,second,2))
+    assert scene is None
+    report_vision((live,'current',2,None,'OCR',fingerprint(second)))
+    report_vision((live,'late',1,None,'Intel',fingerprint(first)))
+    assert scene[0]=='current'
+    report_vision((live,'late',1,None,'OCR',fingerprint(first)))
+    assert scene[0]=='current'
     scene=('stale summary',time.monotonic())
     sync_live()
     assert str(screen['state'])=='normal'
@@ -21,12 +35,21 @@ try:
     submit();idle()
     assert engine.reply.call_args.args[1] and not engine.reply.call_args.args[0]['local_screen']
     assert shot is None and live is not None
-    stop();end_live();pet.show()
+    stop();end_live()
+    field.insert(0,'private draft')
+    with patch.object(action_ui.messagebox,'askyesno',return_value=True):
+        action_ui.dispatch(globals(),('look','Read the heading'),preserve_draft=True)
+        pump(.55);idle()
+    assert field.get()=='private draft'
+    assert engine.reply.call_args.args[0]['text']=='Read the heading' and engine.reply.call_args.args[1]
+    stop();field.delete(0,'end');pet.show()
     pet.menu.invoke('Save screenshot');pump(.6);idle()
     assert len(list(base.rglob('*.png')))==2
     def request(data,**kw):return dict(command=dict(action='save',argument=''))
     engine.reply=request
-    pet.entryvar.set('Remember this moment as a picture');pet.send_text();idle()
+    with patch.object(action_ui.messagebox,'askyesno',return_value=True) as ask:
+        pet.entryvar.set('Remember this moment as a picture');pet.send_text();idle()
+        ask.assert_called_once()
     assert len(list(base.rglob('*.png')))==3
     prefs=replace(prefs,permissions={**prefs.permissions,'save':'Blocked'})
     pet.entryvar.set('Save it for me');pet.send_text();idle()

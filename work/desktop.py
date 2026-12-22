@@ -206,8 +206,16 @@ def end_live(reason=None):
     liveinfo.config(text=reason or hint,fg=ink,cursor='')
     sync_live()
 
-def report_vision(result):
+def refresh_scene(token):
     global scene
+    scene=None
+    if latest is None:return
+    # Keep each worker's cache, but share only results matching the current frame.
+    parts=[item[0] for item in (token.visual,token.words)
+           if item and not changed(item[1],latest[2])]
+    if parts:scene=('\n'.join(parts),latest[1])
+
+def report_vision(result):
     token,text,when,error,kind,mark=result
     if token is not live:return
     if not error and when<token.since:return
@@ -217,15 +225,13 @@ def report_vision(result):
             token.visual=None
         else:
             end_live(error);return
-    elif kind=='Intel':
-        token.visual=(text,mark)
+    elif kind in ('Intel','RTX'):
+        if token.visual and when<token.visual[2]:return
+        token.visual=(text,mark,when)
     else:
-        token.words=(text,mark)
-    parts=[]
-    if token.visual and latest and not changed(token.visual[1],fingerprint(latest[0])):
-        parts.append(token.visual[0])
-    if token.words:parts.append(token.words[0])
-    scene=('\n'.join(parts),when) if parts else None
+        if token.words and when<token.words[2]:return
+        token.words=(text,mark,when)
+    refresh_scene(token)
     mode=token.mode
     if token.mode=='Intel + OCR':
         if token.failed:mode='GPU unavailable · OCR'
@@ -258,7 +264,8 @@ def received(pair):
     if frame is not None and stamp<token.since:return
     if frame is None:
         end_live('Capture failed. Local vision stopped.');return
-    latest=(frame,stamp)
+    latest=(frame,stamp,fingerprint(frame))
+    refresh_scene(token)
     mini.photo=ImageTk.PhotoImage(frame.resize((112,max(1,round(112*frame.height/frame.width))),Image.Resampling.BILINEAR))
     mini.config(image=mini.photo,cursor='hand2')
     mini.place(relx=1,rely=1,x=-8,y=-8,anchor='se')
@@ -290,8 +297,7 @@ def observe(token,kind):
             if not source or live is not token:
                 token.wait(.15);continue
             if not text_only and viewer.proc.poll() is not None:raise RuntimeError()
-            frame,stamp=source
-            mark=fingerprint(frame)
+            frame,stamp,mark=source
             capture_id=(frame.size,token.since)
             if stamp<token.since:continue
             if capture_id!=previous_capture or changed(previous,mark):
@@ -364,7 +370,8 @@ def load():
         engine.select_speech('base.en')
 def loaded(_):
     restore()
-    if engine.speech_name!=prefs.speech_model:update('Small.en unavailable · Using Base.en')
+    if settings_warnings:update(settings_warnings[0])
+    elif engine.speech_name!=prefs.speech_model:update(f'{prefs.speech_model} unavailable · Using {engine.speech_name}')
 speech=None
 speech_track=None
 phrase_captions=[]
@@ -573,7 +580,7 @@ def show_history():
     items.bind('<<ListboxSelect>>',render);items.bind('<Double-Button-1>',choose)
     refresh()
 
-def submit(voice_frame=None,direct_image=None,requested_route=None):
+def submit(direct_image=None,requested_route=None,*,screen_question=None):
     global astra_pending,astra_next,pending_label,idle_context
     if busy:return
     restart_idle()
@@ -585,7 +592,7 @@ def submit(voice_frame=None,direct_image=None,requested_route=None):
             try:action_ui.dispatch(globals(),command)
             except (OSError,tk.TclError,ValueError):update('Desktop command failed. Check the target and try again.')
             return
-    use_astra,text=routing.command(field.get())
+    use_astra,text=routing.command(field.get() if screen_question is None else screen_question)
     query=web_lookup.query(text,prefs.web_mode) if direct_image is None else None
     if requested_route=='astra':use_astra=True
     if requested_route=='web':query=text
@@ -608,7 +615,7 @@ def submit(voice_frame=None,direct_image=None,requested_route=None):
             update('Web search cancelled · Nothing sent');return
     if use_astra and not text:
         astra_next=True
-        field.delete(0,'end')
+        if screen_question is None:field.delete(0,'end')
         route_info.set('Astra next  ·  Click to cancel')
         status.config(text='Ask your next question by voice or text.')
         return
@@ -624,7 +631,7 @@ def submit(voice_frame=None,direct_image=None,requested_route=None):
     stop();image=shot if direct_image is None else direct_image
     summary=None
     if live is not None and image is None and not web:
-        current=voice_frame[1] if voice_frame and voice_frame[0] is live else scene
+        current=scene
         if not current and use_astra:
             update('Still reading locally. Press Send when the view is ready.');return
         if current:summary=current[0]
@@ -646,7 +653,7 @@ def submit(voice_frame=None,direct_image=None,requested_route=None):
         astra_pending=True
         pending_label=task_label
         route_info.set(task_label+'  ·  Working in the background')
-        field.delete(0,'end')
+        if screen_question is None:field.delete(0,'end')
         preview(None)
         update(task_label+' is working · You can keep chatting')
     else:
@@ -698,7 +705,8 @@ def submit(voice_frame=None,direct_image=None,requested_route=None):
         voice_label.config(text='Auto voice  ·  '+('Mixed' if len(phrase_captions)>1 else a.get('delivery','calm').capitalize()))
         audio=a['audio']
         if not background_turn:
-            preview(None);field.delete(0,'end')
+            preview(None)
+            if screen_question is None:field.delete(0,'end')
         else:
             replay.config(state='normal')
         play()
@@ -762,7 +770,6 @@ def record(cancel=False):
         if cancel:
             chunks.clear();update('Recording cancelled · Nothing sent');return
         update('Transcribing · GPT-Transcribe' if prefs.cloud_voice else f'Transcribing locally · {engine.speech_name}',True)
-        voice_frame=(live,scene) if live is not None and scene else None
         def listen():
             buf=io.BytesIO()
             with wave.open(buf,'wb') as w:
@@ -780,7 +787,7 @@ def record(cancel=False):
             if prefs.review_acronyms and engine.VSR_VARIANT.search(t):
                 status.config(text='Did you mean VSR? Click here to replace or Send to keep.')
                 return
-            if shot is None and prefs.auto_send:submit(voice_frame)
+            if shot is None and prefs.auto_send:submit()
         worker(listen,ready,'Could not understand the recording.');return
 
     if field.get().strip():
@@ -863,7 +870,8 @@ app.bind('<Control-Shift-S>',save_screen)
 app.bind('<Escape>',escape)
 def mic_pressed():
     events.put((toggle_mic,None))
-prefs=mic_settings.load()
+settings_warnings=[]
+prefs=mic_settings.load(settings_warnings.append)
 idle_timer=None
 idle_ticket=0
 idle_context=None

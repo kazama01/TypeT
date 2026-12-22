@@ -1,5 +1,6 @@
 """Subscription-only web answers. The API client is deliberately absent here."""
-import json,os,re,subprocess,tempfile
+from child_env import child_env
+import json,re,subprocess,tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -21,7 +22,7 @@ def safe_url(value):
     except ValueError:return False
 
 def run(cli,text,model):
-    env={k:v for k,v in os.environ.items() if not k.upper().startswith(('OPENAI_','CODEX_API_KEY'))}
+    env=child_env()
     opts=dict(capture_output=True,env=env,creationflags=subprocess.CREATE_NO_WINDOW)
     with tempfile.TemporaryDirectory(prefix='TypeT-Web-') as directory:
         auth=subprocess.run([cli,'login','status'],cwd=directory,timeout=12,**opts)

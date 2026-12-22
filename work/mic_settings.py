@@ -59,9 +59,33 @@ class Settings:
         if not binding.active:return 'Shortcut busy · Use Talk'
         return '+'.join([k for k,v in MODS.items() if self.mods&v]+[self.key])+'  Mic'
 
-def load():
-    try:return Settings(**json.loads(FILE.read_text(encoding='utf8')))
-    except (OSError,ValueError,TypeError):return Settings()
+def load(warn=None):
+    try:
+        raw=json.loads(FILE.read_text(encoding='utf8'))
+    except FileNotFoundError:return Settings()
+    except (OSError,ValueError):raw=None
+    if (isinstance(raw,dict) and {'permissions','auto_send','idle_mode','enabled','web_mode'}<=raw.keys()
+            and isinstance(raw['permissions'],dict) and actions.ACTIONS.keys()<=raw['permissions'].keys()):
+        try:return Settings(**raw)
+        except (ValueError,TypeError):pass
+    if warn:warn('Settings damaged or unreadable · Check permissions in Settings')
+    # Recover independent preferences without granting missing permissions.
+    raw=raw if isinstance(raw,dict) else {}
+    safe=Settings(enabled=False,auto_send=False,idle_mode='Off',web_mode='Blocked',
+                  permissions=dict.fromkeys(actions.ACTIONS,'Blocked'))
+    values=asdict(safe)
+    levels=raw.get('permissions')
+    if isinstance(levels,dict):
+        for key in values['permissions']:
+            if levels.get(key) in actions.LEVELS:values['permissions'][key]=levels[key]
+    for key in values.keys()-{'permissions','idle_min','idle_max'}:
+        if key not in raw:continue
+        try:Settings(**{key:raw[key]})
+        except (TypeError,ValueError):continue
+        values[key]=raw[key]
+    try:
+        return Settings(**{**values,**{k:raw[k] for k in ('idle_min','idle_max') if k in raw}})
+    except (TypeError,ValueError):return Settings(**values)
 
 def apply(old,new,callback):
     combo=(new.mods,KEYS[new.key] if new.enabled else 0)

@@ -1,4 +1,5 @@
 """Lower other Windows playback sessions during Type T speech, never master volume."""
+from child_env import child_env
 import os,sys,subprocess,time,threading,queue
 from pathlib import Path
 
@@ -74,7 +75,7 @@ class Ducking:
         exe=Path(sys.executable).with_name('python.exe')
         self.proc=subprocess.Popen([str(exe),str(Path(__file__).resolve()),str(os.getpid())],
                 stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                text=True,creationflags=subprocess.CREATE_NO_WINDOW)
+                text=True,env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW)
     def start(self,percent,duration):
         if percent>=100:return
         try:
