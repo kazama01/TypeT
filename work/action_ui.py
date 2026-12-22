@@ -38,8 +38,8 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         point=root.winfo_pointerxy()
         target=actions.window_info(point)
         if not target:
-            update('Point outside Type T and say “Click that button”.');return
-        arg=f'{target[3][:80]} at {point}'
+            update('Could not verify the control under the pointer. Click cancelled.');return
+        arg=f'{target[4][-1][:80]} in {target[3][:80]} at {point}'
     details={
         'handoff':'Replace the clipboard with this task and open Skydive. Paste and send it there yourself.',
         'save':'Save the primary screen to Pictures / Type T as a PNG.',
@@ -104,7 +104,10 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         actions.volume(arg)
         finish('Volume '+arg)
     elif kind=='copy':
-        root.clipboard_clear();root.clipboard_append(g['last_reply'])
+        try:
+            root.clipboard_clear();root.clipboard_append(g['last_reply'])
+        except tk.TclError:
+            update('Could not copy the reply. Check the clipboard and retry.');return
         finish('Copied the last English reply')
     elif kind=='find':
         update('Searching local filenames…',True)

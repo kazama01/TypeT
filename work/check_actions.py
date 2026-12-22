@@ -8,7 +8,35 @@ fake=Image.new('RGB',(120,80),'blue')
 action_ui.ImageGrab.grab=Mock(return_value=fake)
 actions.launch=Mock(return_value='Skydive')
 actions.volume=Mock()
-actions.window_info=Mock(return_value=(1,2,3,'Test window'))
+def verify_click_guards():
+    point=(120,125)
+    ident=((1,2),50000,'button','Test')
+    with patch.object(actions,'user') as user,patch.object(actions,'control_identity') as identity:
+        user.WindowFromPoint.return_value=1
+        user.GetAncestor.return_value=2
+        user.GetAsyncKeyState.return_value=0
+        def position(out):
+            out._obj.x,out._obj.y=point
+            return True
+        user.GetCursorPos.side_effect=position
+        identity.return_value=ident
+        target=actions.window_info(point)
+        assert target
+        identity.return_value=((1,3),*ident[1:])
+        assert not actions.click(point,target)
+        identity.return_value=None
+        assert not actions.click(point,target)
+        identity.side_effect=[ident,((1,3),*ident[1:])]
+        assert not actions.click(point,target)
+        identity.side_effect=None
+        identity.return_value=ident
+        user.GetCursorPos.side_effect=lambda out:True  # clipped to (0,0)
+        assert not actions.click(point,target)
+        user.mouse_event.assert_not_called()
+        user.GetCursorPos.side_effect=position
+        assert actions.click(point,target) and user.mouse_event.call_count==2
+verify_click_guards()
+actions.window_info=Mock(return_value=(1,2,3,'Test window',((1,2),50000,'button','Test')))
 actions.click=Mock(return_value=True)
 actions.insert=Mock(return_value=True)
 actions.notepad_target=Mock(return_value=(1,2))
@@ -32,6 +60,10 @@ try:
     for c in combos:c.set('Blocked')
     click(w,'Save')
     assert ms.load().permissions==prefs.permissions
+    sky_button=next(w for w in top.winfo_children() if isinstance(w,tk.Button) and 'Skydive' in w['text'])
+    pet.entryvar.set('keep this draft')
+    sky_button.invoke()
+    assert not actions.launch.called and 'blocked' in status['text'] and field.get()=='keep this draft'
     for k,v in actions.ACTIONS.items():
         assert actions.parse(v[2])[0]==k,(k,v)
         run(v[2]);assert 'blocked' in status['text']
@@ -39,10 +71,24 @@ try:
     for mode in ('Ask first','Automatic'):
         save_preferences(replace(prefs,permissions=dict.fromkeys(actions.ACTIONS,mode)))
         if mode=='Ask first':
+            sky_button.invoke()
+            assert not actions.launch.called and messagebox.askyesno.called
+            messagebox.askyesno.reset_mock()
             for k,v in actions.ACTIONS.items():run(v[2])
             assert messagebox.askyesno.call_count==len(actions.ACTIONS)
             assert not actions.launch.called and not actions.volume.called and not actions.click.called
             assert not root.clipboard_clear.called and not action_ui.ImageGrab.grab.called and not sent
+    def slow_failure(name):
+        time.sleep(.45)
+        raise FileNotFoundError(name)
+    with patch.object(actions,'launch',side_effect=slow_failure):
+        pet.entryvar.set('keep this draft')
+        ticked=[]
+        app.after(20,lambda:ticked.append(True))
+        sky_button.invoke();pump(.1)
+        assert busy and ticked
+        idle()
+        assert 'Could not open' in status['text'] and field.get()=='keep this draft'
     for action,arg in [('open','Notepad'),('save',''),('click',''),('volume','down'),('copy','')]:
         request=dict(action=action,argument=arg)
         for original in ('Do not open Notepad.', 'What does this window say?'):
@@ -60,6 +106,13 @@ try:
     assert len(list(base.rglob('*.png')))==1 and not sent and not field.get()
     run('Open Skydive');idle();actions.launch.assert_called_once_with('skydive')
     run('Copy that to my clipboard');root.clipboard_append.assert_called_once_with('Sample reply')
+    for operation in ('clipboard_clear','clipboard_append'):
+        with patch.object(root,operation,side_effect=tk.TclError('busy')):
+            run('Copy that to my clipboard')
+            assert 'Could not copy' in status['text'] and field.get()=='Copy that to my clipboard'
+            assert not busy and all(str(w['state'])=='normal' for w in (field,send,mic,clear))
+    root.clipboard_append.reset_mock()
+    run('Copy that to my clipboard')
     run('Turn down the volume');actions.volume.assert_called_once_with('down')
     run('Click that button');pump(.3);assert actions.click.called
     run('Add a note hello');idle();assert (base/'Documents'/'Type T'/'Notes.txt').read_text().strip()=='hello'

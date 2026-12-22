@@ -40,7 +40,7 @@ def label(parent,text,size=10,color=ink,weight='normal'):
 def button(parent,text,fn,accent=False):
     return tk.Button(parent,text=text,command=fn,borderwidth=0,highlightthickness=0,font=('Segoe UI',10,'bold'),fg='white' if accent else ink,bg=clay if accent else soft,activebackground='#e3d2c6',cursor='hand2',padx=10,pady=6)
 def sky():
-    if not busy:actions.launch('skydive')
+    if not busy:action_ui.dispatch(globals(),('open','skydive'),preserve_draft=True)
 top=row(pady=10)
 label(top,'TYPE T',15,clay,'bold').pack(side='left')
 button(top,'Open Skydive ↗',sky).pack(side='right')
@@ -211,10 +211,12 @@ def refresh_scene(token):
     global scene
     scene=None
     if latest is None:return
-    # Keep each worker's cache, but share only results matching the current frame.
-    cutoff=time.monotonic()-SCENE_TTL
+    # Keep the original capture time even when incidental animation is ignored.
+    now=time.monotonic()
+    if latest[2].task[2] is not None and latest[2].task[2]!=actions.user.GetForegroundWindow():return
     parts=[item for item in (token.visual,token.words)
-           if item and item[2]>=cutoff and not changed(item[1],latest[2])]
+           if item and not changed(item[1],latest[2])
+           and now-item[2]<=(SCENE_TTL if item[1].tiles==latest[2].tiles else 5)]
     if parts:scene=('\n'.join(item[0] for item in parts),min(item[2] for item in parts))
 
 def report_vision(result):
@@ -267,18 +269,24 @@ def received(pair):
     if frame is not None and stamp<token.since:return
     if frame is None:
         end_live('Capture failed. Local vision stopped.');return
-    latest=(frame,stamp,marks[0] if marks else fingerprint(frame))
+    latest=(frame,stamp,marks[0] if marks else fingerprint(frame,previous=latest[2] if latest else None))
     refresh_scene(token)
     mini.photo=ImageTk.PhotoImage(frame.resize((112,max(1,round(112*frame.height/frame.width))),Image.Resampling.BILINEAR))
     mini.config(image=mini.photo,cursor='hand2')
     mini.place(relx=1,rely=1,x=-8,y=-8,anchor='se')
 
 def watch(token):
+    previous=None
     while not token.is_set():
         try:
             when=time.monotonic()
+            foreground=actions.user.GetForegroundWindow()
             image=capture_size(ImageGrab.grab(all_screens=False),prefs.live_scale)
-            mark=fingerprint(image)
+            if foreground!=actions.user.GetForegroundWindow():
+                token.wait(.05)
+                continue
+            mark=fingerprint(image,foreground,previous)
+            previous=mark
         except Exception:
             events.put((received,(token,None,0)));return
         if token.is_set():return
@@ -311,7 +319,8 @@ def observe(token,kind):
             frame,stamp,mark=source
             capture_id=(frame.size,token.since)
             if stamp<token.since:continue
-            if capture_id!=previous_capture or changed(previous,mark) or stamp-previous_stamp>=SCENE_TTL/2:
+            if capture_id!=previous_capture or changed(previous,mark) or stamp-previous_stamp>=SCENE_TTL/2 or (
+                    previous.tiles!=mark.tiles and stamp-previous_stamp>=2):
                 if text_only and prefs.enlarge_text:
                     from text_reader import enlarge_for_ocr
                     frame=enlarge_for_ocr(frame)

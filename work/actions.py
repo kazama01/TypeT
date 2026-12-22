@@ -145,6 +145,24 @@ def volume(direction):
     for _ in range(3):
         user.keybd_event(vk,0,0,0);user.keybd_event(vk,0,2,0)
 
+def control_identity(point):
+    # A browser can replace a control without changing the native window.
+    try:
+        from comtypes.client import CreateObject,GetModule
+        uia=GetModule('UIAutomationCore.dll')
+        client=CreateObject(uia.CUIAutomation,interface=uia.IUIAutomation)
+        element=client.ElementFromPoint(uia.tagPOINT(*point))
+        if not element or not element.CurrentIsEnabled or element.CurrentIsOffscreen:return None
+        runtime=tuple(element.GetRuntimeId())
+        kind=element.CurrentControlType
+        name=element.CurrentName or element.CurrentAutomationId
+        if not runtime or not name or kind in (uia.UIA_WindowControlTypeId,
+                uia.UIA_PaneControlTypeId,uia.UIA_DocumentControlTypeId):return None
+        return runtime,kind,element.CurrentAutomationId,name
+    except Exception:
+        # Providers can disappear mid-query. Never fall back to window identity.
+        return None
+
 def window_info(point):
     h=user.WindowFromPoint(w.POINT(*point))
     root=user.GetAncestor(h,2)
@@ -152,13 +170,19 @@ def window_info(point):
     if not root or not user.GetWindowThreadProcessId(root,ct.byref(pid)) or pid.value==os.getpid():return None
     title=ct.create_unicode_buffer(256)
     user.GetWindowTextW(root,title,len(title))
-    return h,root,pid.value,title.value
+    identity=control_identity(point)
+    if not identity:return None
+    return h,root,pid.value,title.value,identity
+
+def cursor_at(point):
+    actual=w.POINT()
+    return bool(user.GetCursorPos(ct.byref(actual))) and (actual.x,actual.y)==point
 
 def click(point,target):
     if not target or window_info(point)!=target:return False
     if any(user.GetAsyncKeyState(k)&0x8000 for k in (1,2,16,17,18,91,92)):return False
     if not user.SetCursorPos(*point):return False
-    if window_info(point)!=target:return False
+    if not cursor_at(point) or window_info(point)!=target or not cursor_at(point):return False
     user.mouse_event(2,0,0,0,0);user.mouse_event(4,0,0,0,0)
     return True
 

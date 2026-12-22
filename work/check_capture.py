@@ -35,6 +35,31 @@ try:
     edited=second.copy();edited.putpixel((12,40),(0,0,0))
     received((live,edited,start+2))
     assert scene is None
+    # Each OCR observation finishes one frame late while a clock keeps changing.
+    base_time=time.monotonic()-1
+    clock=edited.copy()
+    for index in range(5):
+        previous=latest[2]
+        clock=clock.copy()
+        clock.putpixel((470,310),(index,20,30))
+        stamp=base_time+index*.1
+        received((live,clock,stamp))
+        if index:
+            report_vision((live,'stable task',stamp-.1,None,'OCR',previous))
+            assert scene==('stable task',stamp-.1)
+    with patch.object(time,'monotonic',return_value=stamp+6):
+        refresh_scene(live)
+        assert scene is None
+    with patch.object(actions.user,'GetForegroundWindow',return_value=123):
+        mark=fingerprint(clock,123)
+        received((live,clock,stamp,mark))
+        report_vision((live,'first task',stamp,None,'OCR',mark))
+        assert scene[0]=='first task'
+    with patch.object(actions.user,'GetForegroundWindow',return_value=456):
+        refresh_scene(live)
+        assert scene is None
+    received((live,Image.new('RGB',clock.size,'navy'),stamp+.1))
+    assert scene is None
     scene=('stale summary',time.monotonic())
     sync_live()
     assert str(screen['state'])=='normal'
