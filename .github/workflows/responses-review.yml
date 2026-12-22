@@ -47,6 +47,9 @@ jobs:
 
   # Reviews submitted by GITHUB_TOKEN do not trigger pull_request_review.
   check-findings:
+    permissions:
+      contents: write
+      pull-requests: write
     needs: review
     if: needs.review.outputs.posted == 'true'
     uses: ./.github/workflows/codex-review.yml

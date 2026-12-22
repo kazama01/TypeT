@@ -4,17 +4,26 @@ name: Codex review findings
 
 on:
   workflow_call:
+  workflow_dispatch:
+    inputs:
+      number:
+        description: Check existing findings for this PR without another API review
+        required: true
+        type: number
   pull_request:
     types: [opened, reopened, ready_for_review, synchronize]
   pull_request_review:
     types: [submitted]
 
 permissions:
+  # GitHub's convertPullRequestToDraft mutation also checks contents write.
+  contents: write
   pull-requests: write
 
 jobs:
   check-findings:
     if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request) ||
       (github.event.pull_request.state == 'open' &&
       github.event.pull_request.draft == false &&
@@ -23,14 +32,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
-      group: codex-findings-${{ github.event.pull_request.number || github.event.issue.number }}
+      group: codex-findings-${{ github.event.pull_request.number || github.event.issue.number || inputs.number }}
     steps:
       # Only query GitHub metadata. Never check out or run code from the PR.
       - name: Return ready PRs with unresolved Codex findings to draft
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
-            const number = context.payload.pull_request?.number ?? context.payload.issue.number;
+            const number = context.payload.pull_request?.number ?? context.payload.issue?.number ?? Number(context.payload.inputs?.number);
+            if (!Number.isSafeInteger(number) || number < 1) throw new Error('Invalid PR number');
             const { owner, repo } = context.repo;
             const findings = [];
             let cursor = null;
