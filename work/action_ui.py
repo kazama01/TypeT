@@ -1,0 +1,136 @@
+"""Local command interface shared by pet, full window and microphone."""
+import tkinter as tk
+from tkinter import messagebox,simpledialog
+from PIL import ImageGrab
+import actions
+from local_vision import capture_size
+
+def dispatch(g,command,*,confirm=False,preserve_draft=False):
+    kind,arg=command
+    root=g['app']
+    pet=g.get('pet')
+    floating=pet and pet.active
+    owner=pet.chat if floating else root
+    field=g['field']
+    update=g['update']
+    if kind=='unsupported':
+        update('App unavailable · See Settings → Permissions → Command examples')
+        return
+    required=('open','copy') if kind=='handoff' else (kind,)
+    modes=[g['prefs'].permissions.get(k,'Blocked') for k in required]
+    mode=max(modes,key=actions.LEVELS.index)
+    label='Skydive handoff' if kind=='handoff' else actions.ACTIONS[kind][0]
+    if mode not in ('Automatic','Ask first'):
+        update(label+' blocked · Settings → Permissions')
+        return
+    if g['shot'] is not None and kind!='save':
+        update('Remove the attached preview before using desktop commands.')
+        return
+    g['stop']()
+    update('Checking desktop command…',True)
+    if kind=='find' and not arg:
+        arg=(simpledialog.askstring('Type T · Local search','Part of the filename',parent=owner) or '').strip()
+        if not arg:update('Search cancelled.');return
+    if kind=='copy' and not g['last_reply']:
+        update('There is no reply to copy in this chat.');return
+    target=None
+    if kind=='click':
+        point=root.winfo_pointerxy()
+        target=actions.window_info(point)
+        if not target:
+            update('Point outside Type T and say “Click that button”.');return
+        arg=f'{target[3][:80]} at {point}'
+    details={
+        'handoff':'Replace the clipboard with this task and open Skydive. Paste and send it there yourself.',
+        'save':'Save the primary screen to Pictures / Type T as a PNG.',
+        'look':'Upload a fresh image of your primary screen to GPT. This can include private information and incur API charges.',
+        'copy':'Replace your clipboard with the last English reply.',
+        'find':'Search filenames in Desktop, Downloads, Documents and Pictures. Results stay local.',
+        'click':'Left-click once at the current target. Check the control before approving.',
+        'type':'Insert in the focused Notepad editor after 4 seconds. Selected text will be replaced.',
+        'note':'Append a line to Documents / Type T / Notes.txt.',
+    }
+    prompt=details.get(kind,label)+('\n\n'+arg if arg else '')
+    if (confirm or mode=='Ask first') and not messagebox.askyesno('Type T · '+label,prompt,parent=owner,default='no'):
+        update('Cancelled · Nothing sent');return
+    if not preserve_draft:
+        field.config(state='normal')
+        field.delete(0,'end')
+        field.config(state='disabled')
+    if not g['astra_pending'] and not g['astra_next']:g['route_info'].set('')
+    g['heard'].config(text='Desktop  ·  '+label)
+    def finish(text):
+        update(text)
+        if not g['astra_pending'] and not g['astra_next']:g['route_info'].set(text)
+    if kind in ('save','look'):
+        def save_png(im):
+            g['worker'](lambda:actions.save_image(im),lambda p:finish('Saved · Pictures / Type T / '+p.name),'Could not save screenshot.',cue='work')
+        if kind=='save' and g['shot'] is not None:
+            save_png(g['shot']);return
+        update('Capturing the primary screen…',True)
+        windows=[pet.chat,pet.pet] if floating else [root]
+        visible=[w for w in windows if w.winfo_ismapped()]
+        for w in visible:w.withdraw()
+        def grab():
+            try:im=ImageGrab.grab(all_screens=False).convert('RGB')
+            except Exception:finish('Screen capture unavailable.');return
+            finally:
+                for w in reversed(visible):w.deiconify()
+            if kind=='save':
+                save_png(im)
+            else:
+                image=capture_size(im,g['prefs'].manual_scale)
+                update('Screen ready')
+                field.insert(0,arg or 'What do you see on my screen?')
+                g['submit'](direct_image=image)
+        root.after(250,grab)
+    elif kind=='handoff':
+        update('Opening Skydive…',True)
+        def prepared(_):
+            try:
+                root.clipboard_clear();root.clipboard_append(arg)
+                finish('Task copied · Paste into Skydive with Ctrl+V')
+            except tk.TclError:finish('Could not copy the task.')
+        g['worker'](lambda:actions.launch('skydive'),prepared,'Could not open Skydive.',cue='work')
+    elif kind=='open':
+        update('Opening '+arg+'…',True)
+        g['worker'](lambda:actions.launch(arg),lambda name:finish('Launch requested · '+name),'Could not open '+arg+'.',cue='work')
+    elif kind=='volume':
+        actions.volume(arg)
+        finish('Volume '+arg)
+    elif kind=='copy':
+        root.clipboard_clear();root.clipboard_append(g['last_reply'])
+        finish('Copied the last English reply')
+    elif kind=='find':
+        update('Searching local filenames…',True)
+        def results(pair):
+            paths,partial=pair
+            finish(f'{len(paths)} file matches'+(' · Partial results' if partial else ''))
+            win=tk.Toplevel(owner);win.transient(owner);win.title('Type T · Local file matches')
+            win.configure(bg=g['bg'],padx=12,pady=12)
+            g['label'](win,'Results for “'+arg+'”'+(' · Search limit reached' if partial else ''),11).pack(anchor='w')
+            box=tk.Text(win,width=80,height=14,wrap='word',font=('Segoe UI',10),padx=8,pady=8)
+            bar=tk.Scrollbar(win,command=box.yview);box.config(yscrollcommand=bar.set)
+            bar.pack(side='right',fill='y');box.pack(fill='both',expand=True)
+            box.insert('end','\n\n'.join(map(str,paths)) or 'No matching filenames.')
+            box.config(state='disabled')
+            win.bind('<Escape>',lambda e:win.destroy())
+            win.grab_set();win.focus_force()
+        g['worker'](lambda:actions.search(arg),results,'Search unavailable.',cue='work')
+    elif kind=='note':
+        actions.append_note(arg)
+        finish('Added to Documents / Type T / Notes.txt')
+    elif kind=='click':
+        def perform():
+            finish('Click sent' if actions.click(point,target) else 'Target changed · Click cancelled')
+        root.after(180,perform)
+    elif kind=='type':
+        def countdown(n):
+            if n:
+                update(f'Focus Notepad · Inserting in {n} s · Esc cancels here',True)
+                g['typing_timer']=root.after(1000,countdown,n-1)
+                return
+            g['typing_timer']=None
+            target=actions.notepad_target()
+            finish('Text sent to Notepad' if actions.insert(target,arg) else 'No active Notepad editor · Cancelled')
+        countdown(4)

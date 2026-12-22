@@ -1,0 +1,96 @@
+"""Type T text-only conversation store. Each connection belongs to one operation."""
+from pathlib import Path
+import sqlite3, os, re, uuid
+from contextlib import contextmanager
+
+class Memory:
+    def __init__(self, path=None):
+        self.path = Path(path) if path else Path(os.environ['LOCALAPPDATA'])/'TypeT'/'memory.sqlite3'
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        with self.connection() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY CHECK(id=1), active TEXT);
+                CREATE TABLE IF NOT EXISTS turns(
+                    id INTEGER PRIMARY KEY, chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                    stamp TEXT DEFAULT CURRENT_TIMESTAMP, user TEXT NOT NULL, ja TEXT NOT NULL, en TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS by_chat ON turns(chat,id);
+                CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(user,en,tokenize='porter unicode61');
+                CREATE TRIGGER IF NOT EXISTS add_terms AFTER INSERT ON turns BEGIN
+                    INSERT INTO terms(rowid,user,en) VALUES(new.id,new.user,new.en);
+                END;
+                CREATE TRIGGER IF NOT EXISTS remove_terms AFTER DELETE ON turns BEGIN
+                    DELETE FROM terms WHERE rowid=old.id;
+                END;
+            """)
+            db.execute('BEGIN IMMEDIATE')
+            active=db.execute('SELECT active FROM state WHERE id=1').fetchone()
+            self.chat=active[0] if active else self._new(db)
+
+    @contextmanager
+    def connection(self):
+        db=sqlite3.connect(self.path,timeout=3)
+        try:
+            db.row_factory=sqlite3.Row
+            db.execute('PRAGMA foreign_keys=ON')
+            db.execute('PRAGMA secure_delete=ON')
+            with db:yield db
+        finally:db.close()
+
+    def _new(self,db):
+        ident=uuid.uuid4().hex
+        db.execute('INSERT INTO chats VALUES(?)',(ident,))
+        db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(ident,))
+        return ident
+
+    def new(self):
+        with self.connection() as db:
+            ident=self._new(db)
+        self.chat=ident
+
+    def select(self,ident):
+        with self.connection() as db:
+            if not db.execute('SELECT 1 FROM chats WHERE id=?',(ident,)).fetchone():
+                raise sqlite3.IntegrityError('Chat no longer available')
+            db.execute('UPDATE state SET active=?',(ident,))
+        self.chat=ident
+
+    def delete(self,ident):
+        with self.connection() as db:
+            db.execute('DELETE FROM chats WHERE id=?',(ident,))
+            if db.execute('SELECT active FROM state').fetchone()[0]==ident:
+                self._new(db)
+            active=db.execute('SELECT active FROM state').fetchone()[0]
+        if self.chat==ident:self.chat=active
+
+    def save(self,ident,user,answer,activate=True):
+        with self.connection() as db:
+            db.execute('INSERT INTO turns(chat,user,ja,en) VALUES(?,?,?,?)',
+                       (ident,user,answer['ja'],answer['en']))
+            if activate:db.execute('UPDATE state SET active=?',(ident,))
+
+    def chats(self):
+        with self.connection() as db:
+            return db.execute("""SELECT chat,datetime(max(stamp),'localtime') AS stamp,count(*) AS n,
+                (SELECT user FROM turns t WHERE t.chat=x.chat ORDER BY id LIMIT 1) AS title
+                FROM turns x GROUP BY chat ORDER BY max(id) DESC""").fetchall()
+
+    def turns(self,ident,limit=-1):
+        with self.connection() as db:
+            return db.execute("""SELECT id,datetime(stamp,'localtime') AS stamp,user,ja,en
+                FROM turns WHERE chat=? ORDER BY id DESC LIMIT ?""",(ident,limit)).fetchall()[::-1]
+
+    def context(self,question):
+        recent=self.turns(self.chat,6)
+        older=[]
+        if len(recent)==6:
+            skip=set('the this that those about from with what when where how can could should would did does are was have you your our for and tell remember again please why who which said'.split())
+            words=[w for w in dict.fromkeys(re.findall(r'[a-z0-9]{3,}',question.lower())) if w not in skip][:12]
+            if words:
+                query=' OR '.join('"'+w+'"' for w in words)
+                with self.connection() as db:
+                    older=db.execute("""SELECT t.user,t.ja FROM terms JOIN turns t ON t.id=terms.rowid
+                        WHERE terms MATCH ? AND t.chat=? AND t.id<? ORDER BY rank,t.id DESC LIMIT 3""",
+                        (query,self.chat,recent[0]['id'])).fetchall()[::-1]
+        return dict(history=[dict(user=r['user'],reply=r['ja']) for r in recent],
+                    recalled=[dict(user=r['user'][:500],reply=r['ja']) for r in older])

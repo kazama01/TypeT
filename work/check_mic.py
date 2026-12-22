@@ -1,0 +1,51 @@
+from pathlib import Path
+import spending,tempfile
+from types import SimpleNamespace as Obj
+scratch=tempfile.TemporaryDirectory()
+import mic_settings
+mic_settings.FILE=Path(scratch.name)/'mic.json'
+mic_settings.FILE.write_text('{"key":"F9","mods":7}')
+spending.path=Path(scratch.name)/'usage.db'
+exec(Path('test_pet_controls.py').read_text(encoding='utf8').split('def fake(')[0])
+assert hotkey.active
+class Input:
+    def __init__(self,**kw):self.callback=kw['callback']
+    def start(self):pass
+    def stop(self):pass
+    def close(self):pass
+sd.query_devices=lambda **kw:dict(default_samplerate=24000)
+sd.RawInputStream=Input
+engine.whisper=Obj(transcribe=lambda *a,**k:([Obj(text='hello')],None))
+sent=[]
+submit=lambda *a:sent.append(field.get())
+def trigger():
+    assert ctypes.windll.user32.PostThreadMessageW(hotkey.tid,0x312,1,0)
+    pump(.16)
+try:
+    trigger()
+    assert stream and busy
+    stream.callback(bytes(48000))
+    pump()
+    assert stream and not sent
+    with wave.open('47-0.wav') as w:sample=w.readframes(w.getnframes())
+    stream.callback(sample+bytes(4800));pump()
+    assert stream and not sent
+    stream.callback(bytes(48000));pump(.5)
+    assert sent==['hello'] and stream is None
+    trigger();assert field.get()=='hello' and stream is None
+    field.delete(0,'end')
+    trigger();pet.escape(None);pump()
+    assert not stream and len(sent)==1
+    trigger();trigger();pump()
+    assert sent==['hello','hello']
+    detail=Obj(cached_tokens=200,cache_write_tokens=100,cache_write_tokens_details=Obj(ttl_12h_tokens=20))
+    u=Obj(input_tokens=1000,output_tokens=100,input_tokens_details=detail)
+    assert spending.price(u,'default')==137000
+    for ident,tier in [('1','default'),('2','priority'),('2','priority')]:
+        spending.log(Obj(id=ident,service_tier=tier,usage=u))
+    pump()
+    assert usage_stats[0]==2 and usage_stats[1]==.000411 and spending.summary()==usage_stats
+    print(meter.get(),pet.chat.winfo_geometry(),mic_hint)
+    print('PASS')
+finally:close()
+assert not hotkey.active

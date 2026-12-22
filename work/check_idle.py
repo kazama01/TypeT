@@ -1,0 +1,41 @@
+from pathlib import Path
+exec(Path('check_preferences.py').read_text(encoding='utf8').split('try:\n    w=preferences')[0])
+from unittest.mock import Mock,patch
+sd.play=Mock()
+def tick_now():
+    if idle_timer:app.after_cancel(idle_timer)
+    idle_due()
+try:
+    pump()
+    assert prefs.idle_mode=='Luna API' and can_chat()
+    with patch.object(engine,'idle_line',return_value=acknowledgments['idle'].next()) as generate:
+        field.insert(0,'draft');tick_now();pump();assert not generate.called
+        field.delete(0,'end');tick_now();pump()
+        assert generate.called and idle_context and speech and not memory.turns(memory.chat)
+        stop()
+        tick_now();restart_idle();pump();assert not speech
+        save_preferences(replace(prefs,idle_mode='Local only'))
+        tick_now();pump();assert speech and generate.call_count==2
+        stop()
+    idle_recent_ja=idle_context[1]
+    calls=[]
+    def fake(data,image=None,on_text=None):
+        if data.get('allow_screen') and 'screen' in data['text']:return dict(request_screen=True)
+        calls.append((data,Image.open(image).size if image else None))
+        return dict(audio=Path('47-0.wav').read_bytes(),ja='はい。',en='Test')
+    engine.reply=fake
+    pet.entryvar.set('A blue one');pet.send_text();idle()
+    assert calls[-1][0]['history'][-1]['reply']==idle_recent_ja and not idle_context
+    stop()
+    save_preferences(replace(prefs,idle_mode='Off'))
+    assert not idle_timer and ms.load().idle_mode=='Off'
+    grab=Mock(return_value=Image.new('RGB',(600,400),'gray'))
+    ImageGrab.grab=grab
+    with patch.object(messagebox,'askyesno',return_value=False) as confirm:
+        pet.entryvar.set('You can see on my screen.');pet.send_text();idle()
+        assert confirm.called and not grab.called
+        confirm.return_value=True
+        pet.entryvar.set('I already activated it, so you should be able to see on my screen.');pet.send_text();idle()
+        assert calls[-1][1]==(600,400) and grab.call_count==1
+    print('PASS: idle API mock, local backup, draft safety, reply context, settings, screen permission and synthetic image')
+finally:close()
