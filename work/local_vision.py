@@ -63,6 +63,13 @@ class Viewer:
             '--mmproj-device',device,'-ngl','all','--parallel','1','-c','1664',*tuning,'-t','4','-tb','6',
             '--host','127.0.0.1','--port',str(port),'--api-key',self.key,'--no-webui','--no-warmup',
             '--cache-ram','0','--image-max-tokens','160' if self.intel else '1280'],stdout=log,stderr=log,**options)
+        # Closing the server breaks a pending HTTP read even during inference.
+        def interrupt(proc):
+            while proc.poll() is None:
+                if self.stop.wait(.1):
+                    proc.terminate()
+                    return
+        threading.Thread(target=interrupt,args=(self.proc,),daemon=True).start()
         until=time.monotonic()+90
         while not self.stop.wait(.18):
             if self.proc.poll() is not None:raise RuntimeError('GPU model stopped')
@@ -85,4 +92,6 @@ class Viewer:
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:self.proc.wait(timeout=4)
-            except subprocess.TimeoutExpired:self.proc.kill()
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()

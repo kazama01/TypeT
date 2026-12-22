@@ -42,5 +42,7 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
             args=launch.call_args.args[0]
             assert args[args.index('--device')+1]==('Vulkan0' if intel else 'Vulkan2')
             if intel:assert env['GGML_VK_VISIBLE_DEVICES']=='1'
+            launch.return_value.poll.return_value=0
+            viewer.stop.set()
     assert os.environ['CODEX_API_KEY']=='dummy'
 print('PASS: credentials isolated from Codex, desktop and GPU child processes')

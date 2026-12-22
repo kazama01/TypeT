@@ -62,11 +62,16 @@ try:
     run('Copy that to my clipboard');root.clipboard_append.assert_called_once_with('Sample reply')
     run('Turn down the volume');actions.volume.assert_called_once_with('down')
     run('Click that button');pump(.3);assert actions.click.called
-    run('Add a note hello');assert (base/'Documents'/'Type T'/'Notes.txt').read_text().strip()=='hello'
+    run('Add a note hello');idle();assert (base/'Documents'/'Type T'/'Notes.txt').read_text().strip()=='hello'
+    with patch.object(actions,'append_note',side_effect=PermissionError()):
+        run('Add a note retry later');idle()
+        assert 'Could not save note' in status['text'] and field.get()=='Add a note retry later'
+        assert all(str(widget['state'])=='normal' for widget in (field,send,mic,clear))
     run('Find files named Notes');pump(.35);assert app.grab_current();app.grab_current().destroy()
     run('Type in Notepad hello');escape();assert not actions.insert.called
     run('Look at my screen and open Rider');pump(.55);idle()
     assert sent==[('open Rider',(120,80))] and actions.launch.call_count==1
+    assert not field.get()
     stop()
     for k in ('open','copy'):
         save_preferences(replace(prefs,permissions={**actions.defaults(),k:'Blocked'}))
@@ -78,6 +83,11 @@ try:
     actions.launch.assert_called_with('skydive')
     root.clipboard_append.assert_called_with('check the layout')
     assert actions.launch.call_count==2 and len(sent)==1
+    task='Ask Skydive to keep this task for retry'
+    actions.launch.side_effect=OSError()
+    run(task);idle()
+    assert 'Could not open Skydive' in status['text']
+    assert field.get()==task and str(field['state'])=='normal'
     assert not actions.parse('Do not open Rider') and not actions.parse('What does take a screenshot mean?')
     print('PASS: all permissions, commands, local files, no command recursion')
 finally:close()

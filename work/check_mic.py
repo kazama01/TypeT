@@ -4,7 +4,10 @@ from types import SimpleNamespace as Obj
 scratch=tempfile.TemporaryDirectory()
 import mic_settings
 mic_settings.FILE=Path(scratch.name)/'mic.json'
-mic_settings.FILE.write_text('{"key":"F9","mods":7}')
+from dataclasses import asdict,replace
+from unittest.mock import patch
+import json
+mic_settings.FILE.write_text(json.dumps(asdict(mic_settings.Settings(key='F9',mods=7))))
 spending.path=Path(scratch.name)/'usage.db'
 exec(Path('test_pet_controls.py').read_text(encoding='utf8').split('def fake(')[0])
 assert hotkey.active
@@ -22,6 +25,30 @@ def trigger():
     assert ctypes.windll.user32.PostThreadMessageW(hotkey.tid,0x312,1,0)
     pump(.16)
 try:
+    original=hotkey
+    register=mic_settings.Settings.register
+    def capture_binding(settings,callback):
+        global provisional
+        provisional=register(settings,callback)
+        return provisional
+    def fail_save(*args):
+        assert ctypes.windll.user32.PostThreadMessageW(provisional.tid,0x312,1,0)
+        time.sleep(.1)
+        raise PermissionError()
+    with patch.object(mic_settings.Settings,'register',capture_binding),patch.object(mic_settings.os,'replace',fail_save):
+        try:mic_settings.apply(hotkey,replace(prefs,key='F10'),mic_pressed)
+        except PermissionError:pass
+        else:raise AssertionError('Save should fail')
+    pump(.2)
+    assert not stream and not provisional.active and original.active
+    trigger()
+    assert stream
+    pet.escape(None);pump()
+    assert not stream
+    mic_pressed()
+    save_preferences(replace(prefs,key='F10'))
+    pump(.2)
+    assert not stream and not original.active
     trigger()
     assert stream and busy
     stream.callback(bytes(48000))

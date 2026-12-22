@@ -33,5 +33,45 @@ try:
     pet.show();assert flags()==(0,0,0)
     pet.settings();toggle_live();pet.show();assert flags()[1:]==(17,17)
     received((live,None,0));assert flags()==(0,0,0)
+    # Hold an inference open until stop interrupts the server, then delay reaping.
+    from unittest.mock import Mock,patch
+    import local_vision
+    started=threading.Event();interrupted=threading.Event();reaped=threading.Event()
+    servers=[]
+    def spawn(*args,**kwargs):
+        proc=Mock()
+        proc.poll.return_value=None
+        proc.terminate.side_effect=interrupted.set
+        def wait(timeout=None):
+            time.sleep(.45)
+            proc.poll.return_value=0
+            reaped.set()
+        proc.wait.side_effect=wait
+        servers.append((proc,reaped.is_set()))
+        return proc
+    def request(self,path,*args,**kwargs):
+        if path=='/health':return {'status':'ok'}
+        started.set()
+        interrupted.wait(3)
+        raise OSError('connection closed')
+    vision_mode.set('RTX 5060')
+    with patch.object(Path,'is_file',return_value=True),patch.object(Viewer,'call',request), \
+         patch.object(local_vision.subprocess,'check_output',return_value=b'Vulkan0: NVIDIA GeForce RTX 5060'), \
+         patch.object(local_vision.subprocess,'Popen',side_effect=spawn):
+        toggle_live()
+        for _ in range(30):
+            if started.is_set():break
+            pump(.1)
+        assert started.is_set()
+        toggle_live()
+        assert not live and flag(app)==0
+        toggle_live()
+        pump(.2)
+        assert interrupted.is_set() and len(servers)==1
+        pump(.6)
+        assert len(servers)==2 and servers[1][1]
+        if live:toggle_live()
+        pump(.8)
+        assert not gpu_session.locked()
     print('PASS: Escape, hidden chat, mode switching, capture error, repeated sessions')
 finally:close()

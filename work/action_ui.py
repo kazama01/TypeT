@@ -53,13 +53,17 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
     prompt=details.get(kind,label)+('\n\n'+arg if arg else '')
     if (confirm or mode=='Ask first') and not messagebox.askyesno('Type T · '+label,prompt,parent=owner,default='no'):
         update('Cancelled · Nothing sent');return
-    if not preserve_draft:
-        field.config(state='normal')
-        field.delete(0,'end')
-        field.config(state='disabled')
+    submitted=field.get()
+    def clear_submitted():
+        if not preserve_draft and field.get()==submitted:
+            state=field['state']
+            field.config(state='normal')
+            field.delete(0,'end')
+            field.config(state=state)
     if not g['astra_pending'] and not g['astra_next']:g['route_info'].set('')
     g['heard'].config(text='Desktop  ·  '+label)
     def finish(text):
+        clear_submitted()
         update(text)
         if not g['astra_pending'] and not g['astra_next']:g['route_info'].set(text)
     if kind in ('save','look'):
@@ -73,7 +77,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         for w in visible:w.withdraw()
         def grab():
             try:im=ImageGrab.grab(all_screens=False).convert('RGB')
-            except Exception:finish('Screen capture unavailable.');return
+            except Exception:update('Screen capture unavailable.');return
             finally:
                 for w in reversed(visible):w.deiconify()
             if kind=='save':
@@ -81,7 +85,8 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
             else:
                 image=capture_size(im,g['prefs'].manual_scale)
                 update('Screen ready')
-                g['submit'](direct_image=image,screen_question=arg or 'What do you see on my screen?')
+                g['submit'](direct_image=image,screen_question=arg or 'What do you see on my screen?',
+                            on_screen_success=clear_submitted)
         root.after(250,grab)
     elif kind=='handoff':
         update('Opening Skydive…',True)
@@ -89,7 +94,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
             try:
                 root.clipboard_clear();root.clipboard_append(arg)
                 finish('Task copied · Paste into Skydive with Ctrl+V')
-            except tk.TclError:finish('Could not copy the task.')
+            except tk.TclError:update('Could not copy the task.')
         g['worker'](lambda:actions.launch('skydive'),prepared,'Could not open Skydive.',cue='work')
     elif kind=='open':
         update('Opening '+arg+'…',True)
@@ -117,11 +122,12 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
             win.grab_set();win.focus_force()
         g['worker'](lambda:actions.search(arg),results,'Search unavailable.',cue='work')
     elif kind=='note':
-        actions.append_note(arg)
-        finish('Added to Documents / Type T / Notes.txt')
+        g['worker'](lambda:actions.append_note(arg),
+                    lambda _:finish('Added to Documents / Type T / Notes.txt'),'Could not save note.')
     elif kind=='click':
         def perform():
-            finish('Click sent' if actions.click(point,target) else 'Target changed · Click cancelled')
+            if actions.click(point,target):finish('Click sent')
+            else:update('Target changed · Click cancelled')
         root.after(180,perform)
     elif kind=='type':
         def countdown(n):
@@ -131,5 +137,6 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
                 return
             g['typing_timer']=None
             target=actions.notepad_target()
-            finish('Text sent to Notepad' if actions.insert(target,arg) else 'No active Notepad editor · Cancelled')
+            if actions.insert(target,arg):finish('Text sent to Notepad')
+            else:update('No active Notepad editor · Cancelled')
         countdown(4)

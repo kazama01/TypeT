@@ -281,12 +281,18 @@ def watch(token):
         events.put((received,(token,image,when)))
         if token.wait(.48):return
 
+gpu_session=threading.Lock()
 def observe(token,kind):
     text_only=kind=="OCR"
+    if not text_only:
+        # The old worker releases its slot only after reaping its server.
+        while not gpu_session.acquire(timeout=.1):
+            if token.is_set():return
     viewer=None
     previous=None
     previous_capture=None
     try:
+        if token.is_set():return
         if text_only:
             from text_reader import TextReader
             viewer=TextReader(token)
@@ -317,6 +323,7 @@ def observe(token,kind):
         events.put((report_vision,(token,None,None,msg,kind,None)))
     finally:
         if viewer:viewer.close()
+        if not text_only:gpu_session.release()
 
 def toggle_live():
     global live
@@ -339,6 +346,8 @@ def worker(fn,done,error='Something went wrong. Please retry.',cue=None):
     finished=threading.Event()
     def task():
         try:events.put((done,fn()))
+        except routing.UncertainDelivery as e:
+            events.put((update,str(e)))
         except Exception as e:
             events.put((lambda msg:update(msg),error+' ('+type(e).__name__+')'))
         finally:finished.set()
@@ -580,7 +589,7 @@ def show_history():
     items.bind('<<ListboxSelect>>',render);items.bind('<Double-Button-1>',choose)
     refresh()
 
-def submit(direct_image=None,requested_route=None,*,screen_question=None):
+def submit(direct_image=None,requested_route=None,*,screen_question=None,on_screen_success=None):
     global astra_pending,astra_next,pending_label,idle_context
     if busy:return
     restart_idle()
@@ -704,6 +713,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None):
             history.append(dict(user=data['text'],reply=a['ja']));del history[:-6]
         voice_label.config(text='Auto voice  ·  '+('Mixed' if len(phrase_captions)>1 else a.get('delivery','calm').capitalize()))
         audio=a['audio']
+        if on_screen_success:on_screen_success()
         if not background_turn:
             preview(None)
             if screen_question is None:field.delete(0,'end')
@@ -723,6 +733,9 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None):
         if busy or stream is not None or speech is not None or app.grab_current():
             app.after(250,arrive,a);return
         astra_pending=False
+        if isinstance(a,routing.UncertainDelivery):
+            route_info.set(task_label+' · Delivery uncertain')
+            status.config(text=str(a));return
         if a is None:
             route_info.set(task_label+'  ·  Request failed')
             status.config(text='No verified web results · No API fallback' if web else 'Astra failed. Check Codex sign-in and connectivity.');return
@@ -741,6 +754,9 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None):
             pet.opened=True;pet.show_chat()
     def background():
         try:a=generate()
+        except routing.UncertainDelivery as error:
+            events.put((arrive,error))
+            return
         except Exception:a=None
         if memory and a:
             try:memory.save(ident,data['text'],a,activate=False)
@@ -869,7 +885,10 @@ app.bind('<Control-l>',focus_type)
 app.bind('<Control-Shift-S>',save_screen)
 app.bind('<Escape>',escape)
 def mic_pressed():
-    events.put((toggle_mic,None))
+    def deliver_press(binding):
+        if binding is hotkey and binding.active:toggle_mic()
+    binding=globals().get('hotkey')
+    if binding is not None:events.put((deliver_press,binding))
 settings_warnings=[]
 prefs=mic_settings.load(settings_warnings.append)
 idle_timer=None

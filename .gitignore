@@ -10,6 +10,7 @@
 !/work/requirements.txt
 !/work/child_env.py
 !/work/check_child_env.py
+!/work/check_delivery.py
 !/work/acknowledgments.py
 !/work/action_ui.py
 !/work/actions.py

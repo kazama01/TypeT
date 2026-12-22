@@ -1,5 +1,5 @@
 """Type T microphone and capture preferences. Apply only after the new binding succeeds."""
-import json,os,string,tempfile
+import json,os,string,tempfile,threading
 from pathlib import Path
 from dataclasses import dataclass,asdict,field
 import actions
@@ -90,7 +90,10 @@ def load(warn=None):
 def apply(old,new,callback):
     combo=(new.mods,KEYS[new.key] if new.enabled else 0)
     reuse=combo==old.combo and old.active
-    binding=old if reuse else new.register(callback)
+    committed=threading.Event()
+    def on_press():
+        if committed.is_set() and binding.active:callback()
+    binding=old if reuse else new.register(on_press)
     if new.enabled and not binding.active:
         raise ValueError('Shortcut unavailable. Try another combination.')
     try:
@@ -101,7 +104,9 @@ def apply(old,new,callback):
     except OSError:
         if not reuse:binding.close()
         raise
-    if not reuse:old.close()
+    if not reuse:
+        old.close()
+        committed.set()
     return binding
 
 def dialog(g):

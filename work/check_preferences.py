@@ -50,8 +50,12 @@ try:
     pet.settings();pump();w=preferences();click(w,'Cancel')
     print('full',app.winfo_geometry())
     from PIL import ImageDraw,ImageFont
-    from text_reader import TextReader
+    from text_reader import TextReader,OcrEngine,fit_for_ocr
     reader=TextReader(threading.Event());reader.start()
+    limit=OcrEngine.max_image_dimension
+    wide=Image.new('RGB',(limit+1,320),'white')
+    assert fit_for_ocr(wide).size==(limit,round(320*limit/(limit+1)))
+    assert reader.describe(wide).startswith('Screen text')
     for pct in (50,75,100,0):
         img=Image.new('RGB',(2880,1800),'#222222')
         ImageDraw.Draw(img).text((60,100),'Unity Error CS0103 PlayerController.cs line 42',fill='white',font=ImageFont.truetype('consola.ttf',15))
