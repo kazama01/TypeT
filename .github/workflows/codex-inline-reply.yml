@@ -1,0 +1,119 @@
+name: Codex inline reply
+
+on:
+  workflow_dispatch:
+    inputs:
+      thread:
+        description: GitHub review thread node ID
+        required: true
+        type: string
+      question:
+        description: Owner comment ID
+        required: true
+        type: string
+      updated:
+        description: Time of the question revision that was answered
+        required: true
+        type: string
+      head:
+        description: Reviewed PR head commit
+        required: true
+        type: string
+      operation:
+        description: Update a reaction, reply, or post evidence for a verified finding
+        type: choice
+        options: [read, reply, failed, clear, evidence]
+        default: reply
+      answer:
+        description: Reply or verified behavior test evidence
+        required: false
+        type: string
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: codex-inline-${{ inputs.question }}
+  cancel-in-progress: false
+
+jobs:
+  reply:
+    if: >-
+      github.repository_id == '1507853019' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor_id == '54627848' &&
+      github.triggering_actor == 'kazama01'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # No checkout. Read dispatch inputs as data, never as executable source.
+      - name: Acknowledge or answer the verified owner question
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            const { thread, question, updated, head, operation = 'reply', answer = '' } = context.payload.inputs;
+            const { owner, repo } = context.repo;
+            const read = operation === 'read';
+            const resolving = operation === 'evidence';
+            if (!['read','reply','failed','clear','evidence'].includes(operation) || (!resolving && operation !== 'reply' && answer) ||
+                !/^\d+$/.test(question) || !/^[a-f0-9]{40}$/.test(head) ||
+                ((operation === 'reply' || resolving) && !answer.trim()) || answer.length > 3500 || /@|<!--|<\s*(?:img|script)|!\[|https?:\/\//i.test(answer)) {
+              throw new Error('Invalid reply input');
+            }
+            const { node } = await github.graphql(
+              'query($id:ID!) { node(id:$id) { ... on PullRequestReviewThread {' +
+              'isResolved viewerCanReply pullRequest { number state headRefOid repository { nameWithOwner } } ' +
+              'root:comments(first:1) { nodes { fullDatabaseId author { ... on Bot { databaseId } } } } ' +
+              'latest:comments(last:100) { nodes { fullDatabaseId state body updatedAt replyTo { fullDatabaseId } ' +
+              'author { ... on User { databaseId } ... on Bot { databaseId } } } } } } }', { id:thread });
+            const pull = node?.pullRequest;
+            const root = node?.root?.nodes[0];
+            const recent = node?.latest?.nodes ?? [];
+            const latest = recent.at(-1);
+            const target = recent.find(entry => entry.fullDatabaseId === question);
+            if (pull?.repository?.nameWithOwner !== 'kazama01/TypeT' ||
+                root?.author?.databaseId !== 199175422 || !target ||
+                (question !== root.fullDatabaseId && ((target.author?.databaseId !== 54627848 && !(resolving && target.author?.databaseId === 41898282)) ||
+                 target.replyTo?.fullDatabaseId !== root.fullDatabaseId))) return;
+            if (resolving) {
+              if (pull.state !== 'OPEN' || pull.headRefOid !== head || node.isResolved || !node.viewerCanReply ||
+                  latest !== target || target.updatedAt !== updated || target.state !== 'SUBMITTED' ||
+                  !answer.startsWith('Verified on ' + head.slice(0,10) + ' ')) {
+                throw new Error('Stale review evidence or changed thread');
+              }
+              const { data } = await github.rest.pulls.createReplyForReviewComment({
+                owner, repo, pull_number:pull.number, comment_id:Number(root.fullDatabaseId), body:answer
+              });
+              const fresh = await github.graphql(
+                'query($id:ID!) { node(id:$id) { ... on PullRequestReviewThread { isResolved pullRequest { state headRefOid } comments(last:1){ nodes { fullDatabaseId } } } } }',
+                {id:thread});
+              const check = fresh.node;
+              if (check.pullRequest.state !== 'OPEN' || check.pullRequest.headRefOid !== head ||
+                  check.comments.nodes[0].fullDatabaseId !== String(data.id)) throw new Error('Thread changed during verification');
+              core.info('Verified evidence posted. The local maintainer connection handles resolution.');
+              return;
+            }
+            const route = '/repos/{owner}/{repo}/pulls/comments/{comment_id}/reactions';
+            const args = { owner, repo, comment_id:Number(question) };
+            async function mark(content) {
+              const reactions = await github.paginate('GET ' + route, {...args, per_page:100});
+              for (const item of reactions) {
+                if (item.user?.id !== 41898282 || !['eyes','confused'].includes(item.content) || item.content === content) continue;
+                await github.request('DELETE ' + route + '/{reaction_id}', {...args,reaction_id:item.id});
+              }
+              if (content) await github.request('POST ' + route, {...args,content});
+            }
+            if (operation === 'clear') return mark();
+            if (target.updatedAt !== updated) return;
+            if (latest !== target || node.isResolved || pull.state !== 'OPEN' || pull.headRefOid !== head ||
+                !node.viewerCanReply || target.state !== 'SUBMITTED' ||
+                !target.body.trim() || /^\s*@codex(?:\s+(?:security\s+)?review\b|\s*$)/i.test(target.body)) return mark();
+            if (read) return mark('eyes');
+            if (operation === 'failed') return mark('confused');
+            const body = '**Codex (local)** · ' + head.slice(0,10) + '\n\n' + answer.trim() +
+              '\n\n<!-- typet-reply:' + question + ' -->';
+            const { data } = await github.rest.pulls.createReplyForReviewComment({
+              owner, repo, pull_number:pull.number, comment_id:Number(root.fullDatabaseId), body
+            });
+            await mark();
+            core.info('Published ' + data.html_url);
