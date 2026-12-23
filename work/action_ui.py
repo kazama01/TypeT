@@ -7,29 +7,42 @@ from PIL import ImageGrab
 import actions
 from local_vision import capture_size
 
+CAPTURE_SECONDS=8
+
 def capture_hidden(g,windows,scale,ready,delay=250):
     """Hide and restore windows on Tk. Only the worker touches screenshot pixels."""
     # Tk deiconify activates windows on Windows. Keep their mapping and Z order
     # intact so switching apps while the worker runs never redirects typing.
     visible=[(w,w.attributes('-alpha')) for w in windows if w.winfo_ismapped()]
+    root=g['app']
+    deadline=time.monotonic()+CAPTURE_SECONDS
     def grab():
         try:
             image=ImageGrab.grab(all_screens=False).convert('RGB')
             return image if scale is None else capture_size(image,scale)
         except Exception:
             return None
-    def complete(image):
+    def complete(image,expired=False):
+        nonlocal timer
+        if timer is None:return
+        root.after_cancel(timer)
+        timer=None
         for window,alpha in visible:
             if window.winfo_exists():window.attributes('-alpha',alpha)
+        if expired or time.monotonic()>=deadline:
+            g['update']('Screen capture timed out · Nothing sent.')
+            return
         if image is None:
             g['update']('Screen capture unavailable.')
             return
         ready(image)
     def start():
+        if timer is None:return
         try:g['worker'](grab,complete)
         except RuntimeError:complete(None)
     for window,_ in visible:window.attributes('-alpha',0)
-    g['app'].after(delay,start)
+    timer=root.after(round(CAPTURE_SECONDS*1000),complete,None,True)
+    root.after(delay,start)
 
 def _uia_call(fn,*args):
     # Both UI Automation lookups run on fresh worker threads, never on Tk.
@@ -45,24 +58,26 @@ def _dispatch_click(g,ask,finish):
     def valid():
         return g['chat_epoch']==epoch and g['prefs'].permissions.get('click') in ('Ask first','Automatic')
     def complete(sent):
-        if sent:finish('Click sent')
+        if sent is None:update('Click outcome unknown · Check the target before retrying.')
+        elif sent:finish('Click sent')
         else:update('Target changed · Click cancelled')
-    def perform(target):
+    def perform(target,confirmed):
         if not valid():
             update('Click cancelled');return
-        g['worker'](lambda:_uia_call(actions.click,point,target),complete,'Could not click the target.')
+        g['worker'](lambda:_uia_call(actions.click,point,target,confirmed),complete,'Could not click the target.')
     def inspected(target):
         if not target or not valid():
             update('Could not verify the control under the pointer. Click cancelled.');return
-        if ask or g['prefs'].permissions['click']=='Ask first':
+        confirm=ask or g['prefs'].permissions['click']=='Ask first'
+        if confirm:
             pet=g.get('pet')
             owner=pet.chat if pet and pet.active else root
-            prompt=('Left-click once on this control?\n\n'
+            prompt=('Activate this control once?\n\n'
                     f'{target[4][-1][:80]} in {target[3][:80]} at {point}')
             if not owner.winfo_viewable() or not messagebox.askyesno(
                     'Type T · Click at pointer',prompt,parent=owner,default='no'):
                 update('Click cancelled');return
-        root.after(180,perform,target)
+        root.after(180,perform,target,confirm)
     g['worker'](lambda:_uia_call(actions.window_info,point),inspected,'Could not inspect the target.')
 
 def dispatch(g,command,*,confirm=False,preserve_draft=False):
@@ -210,7 +225,8 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         def insert_text():
             return actions.insert(actions.notepad_target(),arg)
         def inserted(sent):
-            if sent:finish('Text sent to Notepad')
+            if sent is None:update('Edit outcome unknown · Check Notepad before retrying.')
+            elif sent:finish('Text sent to Notepad')
             else:update('No active Notepad editor · Cancelled')
         def countdown(n):
             if n:

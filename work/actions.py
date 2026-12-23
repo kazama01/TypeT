@@ -122,6 +122,29 @@ def search(term):
     paths,partial=json.loads(result.stdout)
     return [Path(p) for p in paths],partial
 
+APP_IDS={
+    'skydive':{'OpenAI.Codex_2p2nqsd0c76g0!Skydive'},
+    'unity hub':{'UnityTechnologies.UnityHub_2vrhnee42bhxm!UnityHub',
+                 r'{6D809377-6AF0-444B-8957-A3773F02200E}\Unity Hub\Unity Hub.exe'},
+    'notepad':{'Microsoft.WindowsNotepad_8wekyb3d8bbwe!App','Microsoft.Windows.Notepad'},
+    'calculator':{'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App'},
+    'chrome':{'Chrome'},'edge':{'MSEdge'},'explorer':{'Microsoft.Windows.Explorer'},
+    'settings':{'windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel'},
+    'spotify':{'SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify',str(Path(os.environ['APPDATA'])/'Spotify'/'Spotify.exe')},
+    'discord':{'com.squirrel.Discord.Discord'},
+    'vs code':{'Microsoft.VisualStudioCode'},
+    'paint':{'Microsoft.Paint_8wekyb3d8bbwe!App'},
+    'firefox':{'308046B0AF4A39CB','E7CF176E110C211B'},
+    'snipping tool':{'Microsoft.ScreenSketch_8wekyb3d8bbwe!App'},
+}
+
+def trusted_app(name,app):
+    if name=='rider':
+        # JetBrains registers its versioned executable under FOLDERID_ProgramFilesX64.
+        title=app['Name']
+        return app['AppID']==rf'{{6D809377-6AF0-444B-8957-A3773F02200E}}\JetBrains\{title}\bin\rider64.exe'
+    return app['AppID'] in APP_IDS[name]
+
 def launch(name):
     # Never substitute user text into PowerShell or execute a user-supplied path.
     script='[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress'
@@ -130,11 +153,8 @@ def launch(name):
         creationflags=subprocess.CREATE_NO_WINDOW,timeout=12,env=child_env())
     apps=json.loads(result.decode('utf-8-sig') or '[]')
     if isinstance(apps,dict):apps=[apps]
-    if name=='skydive':
-        matches=[a for a in apps if a.get('AppID')=='OpenAI.Codex_2p2nqsd0c76g0!Skydive']
-    else:
-        matches=[a for a in apps if re.fullmatch(APPS[name],a['Name'],re.I)]
-    if not matches:raise FileNotFoundError()
+    matches=[a for a in apps if re.fullmatch(APPS[name],a['Name'],re.I)]
+    if len(matches)!=1 or not trusted_app(name,matches[0]):raise FileNotFoundError()
     app=matches[0]
     subprocess.Popen([str(system/'explorer.exe'),'shell:AppsFolder\\'+app['AppID']],env=child_env())
     return app['Name']
@@ -154,7 +174,7 @@ def volume(direction):
     for _ in range(3):
         user.keybd_event(vk,0,0,0);user.keybd_event(vk,0,2,0)
 
-def control_identity(point):
+def control_at(point):
     # A browser can replace a control without changing the native window.
     try:
         from comtypes.client import CreateObject,GetModule
@@ -167,21 +187,30 @@ def control_identity(point):
         name=element.CurrentName or element.CurrentAutomationId
         if not runtime or not name or kind in (uia.UIA_WindowControlTypeId,
                 uia.UIA_PaneControlTypeId,uia.UIA_DocumentControlTypeId):return None
-        return runtime,kind,element.CurrentAutomationId,name
+        pattern=element.GetCurrentPattern(uia.UIA_InvokePatternId)
+        if not pattern:return None
+        invoke=pattern.QueryInterface(uia.IUIAutomationInvokePattern)
+        return (runtime,kind,element.CurrentAutomationId,name),invoke
     except Exception:
         # Providers can disappear mid-query. Never fall back to window identity.
         return None
 
-def window_info(point):
+def native_window(point):
     h=user.WindowFromPoint(w.POINT(*point))
     root=user.GetAncestor(h,2)
     pid=w.DWORD()
     if not root or not user.GetWindowThreadProcessId(root,ct.byref(pid)) or pid.value==os.getpid():return None
     title=ct.create_unicode_buffer(256)
     user.GetWindowTextW(root,title,len(title))
-    identity=control_identity(point)
-    if not identity:return None
-    return h,root,pid.value,title.value,identity
+    return h,root,pid.value,title.value
+
+def window_info(point):
+    native=native_window(point)
+    if not native:return None
+    control=control_at(point)
+    if not control or native_window(point)!=native:return None
+    # Pass only value data across worker apartments.
+    return (*native,control[0])
 
 def cursor_at(point):
     actual=w.POINT()
@@ -191,38 +220,42 @@ def click_input_clear():
     # All mouse buttons, Shift, Ctrl, Alt and both Windows keys.
     return not any(user.GetAsyncKeyState(k)&0x8000 for k in (1,2,4,5,6,16,17,18,91,92))
 
-class MouseInput(ct.Structure):
-    _fields_=[('dx',w.LONG),('dy',w.LONG),('mouseData',w.DWORD),('flags',w.DWORD),
-              ('time',w.DWORD),('extra',ct.c_size_t)]
+def click(point,target,confirmed=False):
+    # Invoke the element we actually verified. Never inject global mouse input.
+    if not target or not click_input_clear() or window_info(point)!=target:return False
+    control=control_at(point)
+    if not control or control[0]!=target[4]:return False
+    if native_window(point)!=target[:4] or not click_input_clear():return False
+    # The confirmation dialog itself can move the pointer off the approved control.
+    if not confirmed and not cursor_at(point):return False
+    try:control[1].Invoke()
+    except Exception:return None  # The provider may have acted before disconnecting.
+    return True
 
-class Input(ct.Structure):
-    # MOUSEINPUT is the largest member of the Win32 INPUT union.
-    _fields_=[('type',w.DWORD),('mouse',MouseInput)]
+kernel=ct.WinDLL('kernel32',use_last_error=True)
+kernel.OpenProcess.argtypes=[w.DWORD,w.BOOL,w.DWORD]
+kernel.OpenProcess.restype=w.HANDLE
+kernel.CloseHandle.argtypes=[w.HANDLE]
+kernel.QueryFullProcessImageNameW.argtypes=[w.HANDLE,w.DWORD,w.LPWSTR,ct.POINTER(w.DWORD)]
+kernel.GetPackageFamilyName.argtypes=[w.HANDLE,ct.POINTER(w.UINT),w.LPWSTR]
+user.IsChild.argtypes=[w.HWND,w.HWND]
 
-user.SendInput.argtypes=[w.UINT,ct.POINTER(Input),ct.c_int]
-user.SendInput.restype=w.UINT
-
-def click_batch(point):
-    # SM_X/Y/CX/CYVIRTUALSCREEN include monitors left of or above the primary.
-    left,top,width,height=(user.GetSystemMetrics(i) for i in (76,77,78,79))
-    x,y=point[0]-left,point[1]-top
-    if not (0<=x<width<=65536 and 0<=y<height<=65536):return None
-    # Aim at the pixel centre in the normalized 16-bit coordinate space.
-    move=MouseInput((2*x+1)*32768//width,(2*y+1)*32768//height,0,0x8000|0x4000|0x0001)
-    return (Input*3)(Input(0,move),Input(0,MouseInput(flags=2)),Input(0,MouseInput(flags=4)))
-
-def click(point,target):
-    if not target or window_info(point)!=target:return False
-    if not click_input_clear():return False
-    if not user.SetCursorPos(*point):return False
-    if not cursor_at(point) or window_info(point)!=target or not cursor_at(point):return False
-    batch=click_batch(point)
-    if batch is None or not click_input_clear() or not cursor_at(point):return False
-    accepted=user.SendInput(len(batch),batch,ct.sizeof(Input))
-    if accepted==2:
-        # A partial batch may have left the button down. Release only, never retry.
-        user.SendInput(1,ct.byref(batch[2]),ct.sizeof(Input))
-    return accepted==len(batch)
+def is_notepad(pid):
+    process=kernel.OpenProcess(0x1000,False,pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:return False
+    try:
+        name=ct.create_unicode_buffer(32768)
+        size=w.DWORD(len(name))
+        if not kernel.QueryFullProcessImageNameW(process,0,name,ct.byref(size)):return False
+        path=Path(name.value)
+        windows=Path(os.environ['SystemRoot'])
+        if path in (windows/'System32/notepad.exe',windows/'notepad.exe'):return True
+        if path.name.casefold()!='notepad.exe':return False
+        family=ct.create_unicode_buffer(128)
+        length=w.UINT(len(family))
+        return (kernel.GetPackageFamilyName(process,ct.byref(length),family)==0 and
+                family.value=='Microsoft.WindowsNotepad_8wekyb3d8bbwe')
+    finally:kernel.CloseHandle(process)
 
 def notepad_target():
     # Only an already focused Notepad editor. No terminal or general keystrokes.
@@ -235,11 +268,18 @@ def notepad_target():
         user.GetClassNameW(hwnd,name,128)
         return name.value.lower()
     if cls(info.active)=='notepad' and cls(info.focus) in ('edit','richeditd2dpt','richedit50w'):
-        return info.active,info.focus
+        owner,editor=w.DWORD(),w.DWORD()
+        if not user.GetWindowThreadProcessId(info.active,ct.byref(owner)):return None
+        if not user.GetWindowThreadProcessId(info.focus,ct.byref(editor)):return None
+        if owner.value!=editor.value or not user.IsChild(info.active,info.focus):return None
+        if is_notepad(owner.value) and user.GetForegroundWindow()==info.active:
+            return info.active,info.focus,owner.value
     return None
 
 def insert(target,text):
     if not target or notepad_target()!=target:return False
     value=ct.create_unicode_buffer(text)
     result=ct.c_size_t()
-    return bool(user.SendMessageTimeoutW(target[1],0xC2,1,ct.addressof(value),2,1000,ct.byref(result)))
+    # A timed-out editor can still apply EM_REPLACESEL. Never retry.
+    if user.SendMessageTimeoutW(target[1],0xC2,1,ct.addressof(value),2,1000,ct.byref(result)):return True
+    return None

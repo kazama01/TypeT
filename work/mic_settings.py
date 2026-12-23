@@ -227,7 +227,7 @@ def dialog(g):
             '\n\nScreenshots save to Pictures / Type T. Use Ctrl+Shift+S with Type T focused or right-click the pet. Send screen to GPT also applies when Luna recognizes a request for visual help. Automatic uploads a fresh primary-screen image without prompting. '
             'Search checks Desktop, Downloads, Documents and Pictures. Notes append to Documents / Type T / Notes.txt.'
             '\n\nPoint at a target before clicking. For typing, focus the Notepad editor during the countdown. '
-            'Automatic clicks can activate any control under the pointer. Use Ask first for important work.'
+            'Clicks activate controls that support Windows UI Automation Invoke. Use Ask first for important work.'
             '\n\n“Ask Skydive to…” opens Skydive and copies your task. Paste it there to continue. Both Open apps and Write clipboard apply.'
             '\n\n/web latest Unity release · Search online for Unity release notes. Only the query goes to Codex. Ask first prompts before searching.'
             '\n\nApps: '+', '.join(actions.APPS),parent=win)

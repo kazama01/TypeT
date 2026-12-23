@@ -22,7 +22,15 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
         assert routing.codex('codex','test',routing.ASTRA)=='ok'
         check_env(run.call_args)
     with patch.object(subprocess,'Popen') as launch, patch.object(subprocess,'check_output') as probe:
-        probe.return_value=b'[{"Name":"Notepad","AppID":"test"}]'
+        fake=b'{"Name":"Notepad","AppID":"test"}'
+        real=b'{"Name":"Notepad","AppID":"Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"}'
+        for entries in (fake,b'['+fake+b','+real+b']',b'['+real+b','+fake+b']'):
+            probe.return_value=entries
+            try:actions.launch('notepad')
+            except FileNotFoundError:pass
+            else:raise AssertionError('Untrusted or ambiguous app accepted')
+            launch.assert_not_called()
+        probe.return_value=real
         actions.launch('notepad')
         try:actions.launch('skydive')
         except FileNotFoundError:pass

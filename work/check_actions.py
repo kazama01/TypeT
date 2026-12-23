@@ -11,63 +11,95 @@ actions.volume=Mock()
 def verify_click_guards():
     point=(120,125)
     ident=((1,2),50000,'button','Test')
-    with patch.object(actions,'user') as user,patch.object(actions,'control_identity') as identity:
+    invoke=Mock()
+    with patch.object(actions,'user') as user,patch.object(actions,'control_at') as control:
         user.WindowFromPoint.return_value=1
         user.GetAncestor.return_value=2
         user.GetAsyncKeyState.return_value=0
-        user.GetSystemMetrics.side_effect={76:-1920,77:-300,78:4480,79:1900}.__getitem__
         def position(out):
             out._obj.x,out._obj.y=point
             return True
         user.GetCursorPos.side_effect=position
-        identity.return_value=ident
+        control.return_value=(ident,invoke)
         target=actions.window_info(point)
         assert target
-        identity.return_value=((1,3),*ident[1:])
-        assert not actions.click(point,target)
-        identity.return_value=None
-        assert not actions.click(point,target)
-        identity.side_effect=[ident,((1,3),*ident[1:])]
-        assert not actions.click(point,target)
-        identity.side_effect=None
-        identity.return_value=ident
-        user.GetCursorPos.side_effect=lambda out:True  # clipped to (0,0)
-        assert not actions.click(point,target)
-        user.SendInput.assert_not_called()
+        control.return_value=None
+        assert actions.click(point,target) is False
+        control.side_effect=[(ident,invoke),(((1,3),*ident[1:]),invoke)]
+        assert actions.click(point,target) is False
+        def covered(point):
+            if control.call_count==2:user.WindowFromPoint.return_value=99
+            return ident,invoke
+        control.reset_mock()
+        control.side_effect=covered
+        assert actions.click(point,target) is False
+        user.WindowFromPoint.return_value=1
+        control.side_effect=None
+        control.return_value=(ident,invoke)
+        user.GetCursorPos.side_effect=lambda out:True
+        assert actions.click(point,target) is False
         user.GetCursorPos.side_effect=position
         for key in (17,16,1,4,5):
             held=set()
             user.GetAsyncKeyState.side_effect=lambda k:0x8000 if k in held else 0
             def lookup(point):
-                if identity.call_count==2:held.add(key)
-                return ident
-            identity.reset_mock()
-            identity.side_effect=lookup
-            assert not actions.click(point,target)
-        user.SendInput.assert_not_called()
+                if control.call_count==2:held.add(key)
+                return ident,invoke
+            control.reset_mock()
+            control.side_effect=lookup
+            assert actions.click(point,target) is False
         user.GetAsyncKeyState.side_effect=None
-        identity.side_effect=None
-        def drift(key):
-            if identity.call_count==2:user.GetCursorPos.side_effect=lambda out:True
-            return 0
-        identity.reset_mock()
-        user.GetAsyncKeyState.side_effect=drift
-        assert not actions.click(point,target)
-        user.GetAsyncKeyState.side_effect=None
+        control.side_effect=None
+        invoke.Invoke.assert_not_called()
+        assert actions.click(point,target) is True
+        invoke.Invoke.assert_called_once()
+        invoke.Invoke.reset_mock()
+        invoke.Invoke.side_effect=OSError()
+        assert actions.click(point,target) is None
+        invoke.Invoke.assert_called_once()
         user.SendInput.assert_not_called()
-        user.GetCursorPos.side_effect=position
-        user.SendInput.return_value=3
-        assert actions.click(point,target)
-        count,batch,size=user.SendInput.call_args.args
-        assert count==3 and size==(40 if ctypes.sizeof(ctypes.c_void_p)==8 else 28)
-        assert [item.mouse.flags for item in batch]==[0xc001,2,4]
-        assert batch[0].mouse.dx*4480//65536-1920==point[0]
-        assert batch[0].mouse.dy*1900//65536-300==point[1]
-        for rejected in (0,1,2):
-            user.SendInput.reset_mock()
-            user.SendInput.return_value=rejected
-            assert not actions.click(point,target)
-            assert user.SendInput.call_count==(2 if rejected==2 else 1)
+
+def verify_editor():
+    assert not actions.is_notepad(os.getpid())
+    with patch.object(actions,'user') as user,patch.object(actions,'kernel') as kernel:
+        def focus(thread_id,out):
+            out._obj.active,out._obj.focus=1,2
+            return True
+        def owner(hwnd,out):
+            out._obj.value=owners[hwnd]
+            return 1
+        def cls(hwnd,out,size):
+            out.value='Notepad' if hwnd==1 else 'Edit'
+            return len(out.value)
+        def path(handle,flags,out,size):
+            out.value=str(executable)
+            return True
+        owners={1:44,2:44}
+        user.GetGUIThreadInfo.side_effect=focus
+        user.GetForegroundWindow.return_value=1
+        user.GetWindowThreadProcessId.side_effect=owner
+        user.GetClassNameW.side_effect=cls
+        user.IsChild.return_value=True
+        kernel.QueryFullProcessImageNameW.side_effect=path
+        kernel.GetPackageFamilyName.return_value=15700
+        executable=base/'notepad.exe'
+        assert actions.insert((1,2,44),'sample') is False
+        executable=Path(os.environ['SystemRoot'])/'System32'/'notepad.exe'
+        target=actions.notepad_target()
+        assert target==(1,2,44)
+        owners[2]=45
+        assert actions.insert(target,'sample') is False
+        owners[2]=44
+        user.IsChild.return_value=False
+        assert actions.insert(target,'sample') is False
+        user.SendMessageTimeoutW.assert_not_called()
+        user.IsChild.return_value=True
+        user.SendMessageTimeoutW.return_value=0
+        assert actions.insert(target,'sample') is None
+        user.SendMessageTimeoutW.assert_called_once()
+        user.SendMessageTimeoutW.return_value=1
+        assert actions.insert(target,'sample') is True
+verify_editor()
 verify_click_guards()
 actions.window_info=Mock(return_value=(1,2,3,'Test window',((1,2),50000,'button','Test')))
 actions.click=Mock(return_value=True)
@@ -161,11 +193,15 @@ try:
         if busy:app.after(20,heartbeat)
     target=actions.window_info.return_value
     with patch.object(actions,'window_info',lambda p:slow(target)), \
-         patch.object(actions,'click',lambda p,t:slow(False)):
+         patch.object(actions,'click',lambda p,t,confirmed:slow(False)):
         app.after(10,heartbeat)
         run('Click that button');idle()
         assert 1 in beats and 2 in beats and threading.get_ident() not in workers
         assert 'cancelled' in status['text']
+    with patch.object(actions,'click',return_value=None) as uncertain:
+        run('Click that button');idle()
+        assert 'outcome unknown' in status['text']
+        uncertain.assert_called_once()
     run('Add a note hello');idle();assert (base/'Documents'/'Type T'/'Notes.txt').read_text().strip()=='hello'
     with patch.object(actions,'append_note',side_effect=PermissionError()):
         run('Add a note retry later');idle()
@@ -241,6 +277,27 @@ try:
         heartbeat();idle()
         assert beats.count(2)>=3 and len(workers)==2 and threading.get_ident() not in workers
         assert completed==[threading.get_ident()] and not field.get()
+    with patch.object(actions,'insert',return_value=None) as uncertain:
+        run('Type in Notepad hello');idle()
+        assert 'Check Notepad before retrying' in status['text']
+        uncertain.assert_called_once()
+    gate=threading.Event()
+    started=threading.Event()
+    def stalled(**kwargs):
+        started.set()
+        gate.wait(4)
+        return fake
+    pet.show_chat();pump()
+    windows=[pet.chat,pet.pet]
+    opacity=[win.attributes('-alpha') for win in windows]
+    with patch.object(action_ui,'CAPTURE_SECONDS',.85),patch.object(action_ui.ImageGrab,'grab',stalled):
+        run('Look at my screen and open Rider');pump(.4)
+        assert busy and started.is_set() and all(win.attributes('-alpha')==0 for win in windows)
+        idle()
+        assert 'timed out' in status['text'] and field['state']=='normal'
+        assert [win.attributes('-alpha') for win in windows]==opacity
+        update('New status');gate.set();pump(.35)
+        assert not sent and status['text']=='New status'
     run('Look at my screen and open Rider');pump(.55);idle()
     assert sent==[('open Rider',(120,80))] and actions.launch.call_count==1
     assert not field.get()
