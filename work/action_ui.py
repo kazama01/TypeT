@@ -10,14 +10,21 @@ from local_vision import capture_size
 CAPTURE_SECONDS=8
 CLICK_SECONDS=5
 _uia_slot=threading.Lock()
+_capture_slot=threading.Lock()
+
+def generation(g,required):
+    return g['chat_epoch'],tuple(g['permission_generation'][key] for key in required)
 
 def authorized(g,epoch,required,confirmed):
     permissions=g['prefs'].permissions
     allowed=('Automatic','Ask first') if confirmed else ('Automatic',)
-    return g['chat_epoch']==epoch and all(permissions.get(k) in allowed for k in required)
+    return generation(g,required)==epoch and all(permissions.get(k) in allowed for k in required)
 
 def capture_hidden(g,windows,scale,ready,delay=250):
     """Hide and restore windows on Tk. Only the worker touches screenshot pixels."""
+    if _capture_slot.locked():
+        g['update']('Previous capture still running · Try again later.')
+        return
     # Tk deiconify activates windows on Windows. Keep their mapping and Z order
     # intact so switching apps while the worker runs never redirects typing.
     visible=[(w,w.attributes('-alpha')) for w in windows if w.winfo_ismapped()]
@@ -25,7 +32,9 @@ def capture_hidden(g,windows,scale,ready,delay=250):
     deadline=time.monotonic()+CAPTURE_SECONDS
     def grab():
         try:
+            if time.monotonic()>=deadline:return None
             image=ImageGrab.grab(all_screens=False).convert('RGB')
+            if time.monotonic()>=deadline:return None
             return image if scale is None else capture_size(image,scale)
         except Exception:
             return None
@@ -45,8 +54,16 @@ def capture_hidden(g,windows,scale,ready,delay=250):
         ready(image)
     def start():
         if timer is None:return
-        try:g['worker'](grab,complete)
-        except RuntimeError:complete(None)
+        if time.monotonic()>=deadline or not _capture_slot.acquire(blocking=False):
+            complete(None);return
+        def task():
+            try:image=grab()
+            finally:_capture_slot.release()
+            g['events'].put((complete,image))
+        try:threading.Thread(target=task,daemon=True).start()
+        except RuntimeError:
+            _capture_slot.release()
+            complete(None)
     for window,_ in visible:window.attributes('-alpha',0)
     timer=root.after(round(CAPTURE_SECONDS*1000),complete,None,True)
     root.after(delay,start)
@@ -60,7 +77,7 @@ def _uia_call(fn,*args):
 def _dispatch_click(g,ask,finish):
     root=g['app']
     point=root.winfo_pointerxy()
-    epoch=g['chat_epoch']
+    epoch=generation(g,('click',))
     update=g['update']
     def valid(confirmed):
         return authorized(g,epoch,('click',),confirmed)
@@ -137,7 +154,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         update('App unavailable · See Settings → Permissions → Command examples')
         return
     required=('open','copy') if kind=='handoff' else (kind,)
-    epoch=g['chat_epoch']
+    epoch=generation(g,required)
     modes=[g['prefs'].permissions.get(k,'Blocked') for k in required]
     mode=max(modes,key=actions.LEVELS.index)
     label='Skydive handoff' if kind=='handoff' else actions.ACTIONS[kind][0]
@@ -174,7 +191,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
     if kind!='click' and not allowed():cancelled();return
     submitted=field.get()
     def clear_submitted():
-        if g['chat_epoch']==epoch and not preserve_draft and field.get()==submitted:
+        if g['chat_epoch']==epoch[0] and not preserve_draft and field.get()==submitted:
             state=field['state']
             field.config(state='normal')
             field.delete(0,'end')
@@ -249,6 +266,8 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
                     win.after_idle(win.destroy)
             win.bind('<Unmap>',release_hidden)
             win.update_idletasks()
+            if not allowed():
+                win.destroy();cancelled();return
             if not parent.winfo_viewable() or not win.winfo_viewable() or root.grab_current():
                 win.destroy();update('Search results hidden · Retry when the chat is visible.');return
             finish(f'{len(paths)} file matches'+(' · Partial results' if partial else ''))
@@ -260,21 +279,24 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
             update('Search timed out · Try again.')
         def search():
             # Route errors through the same deadline guard as successful results.
-            try:return actions.search(arg)
+            try:return actions.search(arg) if allowed() else None
             except TimeoutError:return 'Search timed out · Try again.'
             except Exception:return 'Search unavailable.'
         def completed(result):
             if timer is None:return
             root.after_cancel(timer)
-            if time.monotonic()>=deadline:expired()
+            if not allowed() or result is None:cancelled()
+            elif time.monotonic()>=deadline:expired()
             elif isinstance(result,str):update(result)
             else:results(result)
         timer=root.after(round(actions.SEARCH_SECONDS*1000),expired)
         try:g['worker'](search,completed,cue='work')
         except RuntimeError:completed('Search unavailable.')
     elif kind=='note':
-        g['worker'](lambda:actions.append_note(arg),
-                    lambda _:finish('Added to Documents / Type T / Notes.txt'),'Could not save note.')
+        def saved_note(path):
+            if path is None:cancelled()
+            else:finish('Added to Documents / Type T / Notes.txt')
+        g['worker'](lambda:actions.append_note(arg,allowed),saved_note,'Could not save note.')
     elif kind=='click':
         _dispatch_click(g,ask,finish)
     elif kind=='type':

@@ -4,6 +4,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import http.client
 import psutil
 from unittest.mock import patch
@@ -148,3 +149,23 @@ finally:
     viewer.close()
     proc.stdout.close()
 print('PASS: child health and inference accepted, unrelated sockets received zero bytes')
+
+slow=SERVER.replace("self.wfile.write(b'{\"status\":\"ok\"}')","""import time
+        for i in range(100):
+            self.wfile.write(b' ')
+            self.wfile.flush()
+            time.sleep(.05)""")
+viewer=Viewer(threading.Event())
+viewer.proc=subprocess.Popen([sys._base_executable,'-c',slow],stdout=subprocess.PIPE,env=child_env(),
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+try:
+    viewer.port=int(viewer.proc.stdout.readline())
+    start=time.monotonic()
+    try:viewer.call('/health',timeout=.7)
+    except TimeoutError:pass
+    else:raise AssertionError('Trickling helper escaped the request deadline')
+    assert time.monotonic()-start<3 and viewer.proc.poll() is not None
+finally:
+    viewer.close()
+    viewer.proc.stdout.close()
+print('PASS: slow streaming helper retired at the absolute deadline')

@@ -15,6 +15,7 @@ astra_pending=False
 astra_next=False
 astra_notes=''
 chat_epoch=0
+permission_generation=dict.fromkeys(actions.ACTIONS,0)
 from memory import Memory
 from local_vision import Viewer,capture_size,fingerprint,changed
 from tkinter import messagebox
@@ -627,6 +628,20 @@ def show_history():
 def submit(direct_image=None,requested_route=None,*,screen_question=None,on_screen_success=None):
     global astra_pending,astra_next,pending_label,idle_context
     if busy:return
+    ident=None
+    if memory:
+        previous=memory.chat
+        try:ident=memory.ensure_chat()
+        except sqlite3.Error:
+            update('Could not read history. Check local storage.');return
+        if previous!=ident:
+            # Clear all context from the deleted chat, including its last reply.
+            draft=field.get()
+            attached=shot is not None or direct_image is not None
+            restore()
+            field.insert(0,draft)
+            if attached or requested_route:
+                update('Previous chat deleted · New chat started. Review your request.');return
     restart_idle()
     if direct_image is None and not requested_route:
         command=actions.parse(field.get())
@@ -680,8 +695,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         if not current and use_astra:
             update('Still reading locally. Press Send when the view is ready.');return
         if current:summary=current[0]
-    ident=memory.chat if memory else None
-    try:context={} if web else memory.context(text) if memory else dict(history=history[-6:])
+    try:context={} if web else memory.context(text,ident) if memory else dict(history=history[-6:])
     except sqlite3.Error:
         update('Could not read history. Check local storage.');return
     data=dict(text=text[:900],astra=use_astra,web=web,local_screen=summary,fast=fast.get(),**context)
@@ -994,6 +1008,8 @@ def save_preferences(new):
         duck.stop()
         duck.start(new.background_volume,max(0,speech.duration+speech.started-time.perf_counter()))
     rescale=new.live_scale!=prefs.live_scale or new.enlarge_text!=prefs.enlarge_text
+    for key in permission_generation:
+        if prefs.permissions.get(key)!=new.permissions.get(key):permission_generation[key]+=1
     prefs=new
     restart_idle()
     if live is not None and rescale:

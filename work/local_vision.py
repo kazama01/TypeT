@@ -137,8 +137,9 @@ class Viewer:
         proc=self.proc
         if self.stop.is_set() or proc is None or proc.poll() is not None:
             raise RuntimeError('Local vision server unavailable')
+        deadline=time.monotonic()+timeout
         body=None if data is None else json.dumps(data).encode()
-        connect_timeout=timeout if verify_by is None else verify_by-time.monotonic()
+        connect_timeout=min(deadline,verify_by or deadline)-time.monotonic()
         if connect_timeout<=0:raise OwnershipPending('Verification timed out')
         conn=http.client.HTTPConnection('127.0.0.1',self.port,timeout=connect_timeout)
         # Check the server side of this exact connection before sending even
@@ -154,12 +155,34 @@ class Viewer:
                 raise RuntimeError('Cannot verify local vision server')
             if verify_by is not None and time.monotonic()>=verify_by:
                 raise OwnershipPending('Verification timed out')
-            conn.sock.settimeout(timeout)
-            conn.request('GET' if body is None else 'POST',path,body=body,
-                         headers={'Content-Type':'application/json','Authorization':'Bearer '+self.key})
-            with conn.getresponse() as response:
-                if response.status!=200:raise OSError('Vision server not ready')
-                return json.load(response)
+            # An inactivity timeout alone permits an endless trickle. Keep
+            # the original socket even if HTTPConnection detaches it at EOF.
+            sock=conn.sock
+            def expire():
+                try:sock.shutdown(socket.SHUT_RDWR)
+                except OSError:pass
+                if proc.poll() is None:proc.kill()
+            remaining=deadline-time.monotonic()
+            if remaining<=0:
+                expire()
+                raise TimeoutError('Vision request timed out')
+            sock.settimeout(remaining)
+            timer=threading.Timer(remaining,expire)
+            timer.daemon=True
+            timer.start()
+            try:
+                conn.request('GET' if body is None else 'POST',path,body=body,
+                             headers={'Content-Type':'application/json','Authorization':'Bearer '+self.key})
+                with conn.getresponse() as response:
+                    if response.status!=200:raise OSError('Vision server not ready')
+                    return json.load(response)
+            finally:
+                timer.cancel()
+                timer.join()
+                if time.monotonic()>=deadline:
+                    if proc.poll() is None:proc.kill()
+                    proc.wait(timeout=4)
+                    raise TimeoutError('Vision request timed out')
         finally:conn.close()
     def start(self,log=subprocess.DEVNULL):
         if not all(x.is_file() for x in (EXE,MODEL,PROJ)):raise FileNotFoundError()
@@ -203,7 +226,7 @@ class Viewer:
             if self.proc.poll() is not None:raise RuntimeError('GPU model stopped')
             if time.monotonic()>until:raise TimeoutError()
             try:
-                if self.call('/health')['status']=='ok':return
+                if self.call('/health',timeout=min(2,until-time.monotonic()))['status']=='ok':return
             except (OwnershipPending,OSError,KeyError):pass
     def describe(self,im):
         buf=io.BytesIO();im.save(buf,'JPEG',quality=91,subsampling=0)

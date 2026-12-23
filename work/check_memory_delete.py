@@ -65,6 +65,21 @@ def check(path,version):
 
 with TemporaryDirectory() as tmp:
     check_selection(Path(tmp)/'race.db')
+    first=Memory(Path(tmp)/'two-windows.db')
+    second=Memory(first.path)
+    old=first.chat
+    answer=dict(ja='test',en='test')
+    first.save(old,'old question',answer)
+    second.delete(old)
+    second.save(second.chat,'unrelated conversation',answer)
+    assert first.context('question')==dict(history=[],recalled=[])
+    assert first.chat not in (old,second.chat)
+    first.save(first.chat,'new question',answer)
+    assert [r['user'] for r in first.turns(first.chat)]==['new question']
+    assert [r['user'] for r in second.turns(second.chat)]==['unrelated conversation']
+    try:first.save(old,'late result',answer)
+    except sqlite3.IntegrityError:pass
+    else:raise AssertionError('Delayed save redirected to another chat')
     store=Memory(Path(tmp)/'selection.db')
     b=store.chat
     answer=dict(ja='test',en='test')

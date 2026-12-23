@@ -126,11 +126,15 @@ def save_image(image,allowed=None):
         if temporary is not None:temporary.unlink(missing_ok=True)
     return path
 
-def append_note(text):
+def append_note(text,allowed=None):
+    if allowed is not None and not allowed():return None
     path=folder('Documents')/'Type T'/'Notes.txt'
     path.parent.mkdir(exist_ok=True,parents=True)
     if path.is_symlink() or path.parent.is_junction():raise OSError()
-    with path.open('a',encoding='utf8') as f:f.write(text+'\n')
+    if allowed is not None and not allowed():return None
+    with path.open('a',encoding='utf8') as f:
+        if allowed is not None and not allowed():return None
+        f.write(text+'\n')
     return path
 
 SEARCH_SECONDS=8

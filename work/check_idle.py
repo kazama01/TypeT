@@ -22,13 +22,24 @@ try:
     def fake(data,image=None,on_text=None):
         if data.get('allow_screen') and 'screen' in data['text']:return dict(request_screen=True)
         calls.append((data,Image.open(image).size if image else None))
-        return dict(audio=Path('47-0.wav').read_bytes(),ja='はい。',en='Test')
+        answer=dict(audio=Path('47-0.wav').read_bytes(),ja='はい。',en='Test')
+        if on_text:on_text(answer)
+        return answer
     engine.reply=fake
     pet.entryvar.set('A blue one');pet.send_text();idle()
     assert calls[-1][0]['history'][-1]['reply']==idle_recent_ja and not idle_context
     stop()
     save_preferences(replace(prefs,idle_mode='Off'))
     assert not idle_timer and ms.load().idle_mode=='Off'
+    second=Memory(memory.path)
+    deleted=memory.chat
+    second.delete(deleted)
+    second.save(second.chat,'unrelated',dict(ja='test',en='test'))
+    pet.entryvar.set('A fresh question');pet.send_text();idle()
+    assert memory.chat not in (deleted,second.chat)
+    assert calls[-1][0]['history']==[] and calls[-1][0]['text']=='A fresh question'
+    assert [row['user'] for row in memory.turns(memory.chat)]==['A fresh question']
+    stop()
     grab=Mock(return_value=Image.new('RGB',(600,400),'gray'))
     ImageGrab.grab=grab
     with patch.object(messagebox,'askyesno',return_value=False) as confirm:

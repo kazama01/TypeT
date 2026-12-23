@@ -247,11 +247,32 @@ try:
         assert not attempts and 'cancelled' in status['text']
     prefs=original
     run('Add a note hello');idle();assert (base/'Documents'/'Type T'/'Notes.txt').read_text().strip()=='hello'
+    def slow_folder(name):
+        started.set();gate.wait(3)
+        return base/name
+    gate.clear();started.clear()
+    with patch.object(actions,'folder',slow_folder):
+        run('Add a note private')
+        assert started.is_set() and busy
+        change_mode('note','Blocked');gate.set();idle()
+        assert 'cancelled' in status['text']
+        assert (base/'Documents'/'Type T'/'Notes.txt').read_text().strip()=='hello'
+    prefs=original
     with patch.object(actions,'append_note',side_effect=PermissionError()):
         run('Add a note retry later');idle()
         assert 'Could not save note' in status['text'] and field.get()=='Add a note retry later'
         assert all(str(widget['state'])=='normal' for widget in (field,send,mic,clear))
     run('Find files named Notes');idle();assert app.grab_current();app.grab_current().destroy()
+    def slow_search(arg):
+        started.set();gate.wait(3)
+        return [base/'private.txt'],False
+    gate.clear();started.clear()
+    with patch.object(actions,'search',slow_search):
+        run('Find files named Notes')
+        assert started.is_set() and busy
+        change_mode('find','Blocked');gate.set();idle()
+        assert 'cancelled' in status['text'] and not app.grab_current()
+    prefs=original
     sample=base/'Documents'/'Sample 日本.txt'
     sample.parent.mkdir(exist_ok=True)
     sample.touch()
@@ -339,14 +360,30 @@ try:
     pet.show_chat();pump()
     windows=[pet.chat,pet.pet]
     opacity=[win.attributes('-alpha') for win in windows]
-    with patch.object(action_ui,'CAPTURE_SECONDS',.85),patch.object(action_ui.ImageGrab,'grab',stalled):
+    with patch.object(action_ui,'CAPTURE_SECONDS',.85),patch.object(action_ui.ImageGrab,'grab',side_effect=stalled) as grab:
         run('Look at my screen and open Rider');pump(.4)
         assert busy and started.is_set() and all(win.attributes('-alpha')==0 for win in windows)
         idle()
         assert 'timed out' in status['text'] and field['state']=='normal'
         assert [win.attributes('-alpha') for win in windows]==opacity
+        for _ in range(2):
+            run('Look at my screen and open Rider')
+            assert not busy and 'still running' in status['text']
+        assert grab.call_count==1
         update('New status');gate.set();pump(.35)
         assert not sent and status['text']=='New status'
+    # A previous confirmation cannot survive revocation and re-enabling.
+    ask_save=replace(original,permissions={**original.permissions,'save':'Ask first'})
+    save_preferences(ask_save)
+    gate.clear();started.clear()
+    with patch.object(messagebox,'askyesno',return_value=True),patch.object(action_ui.ImageGrab,'grab',stalled),patch.object(actions,'save_image') as save:
+        run('Take a screenshot');pump(.4)
+        assert started.is_set()
+        save_preferences(replace(original,permissions={**original.permissions,'save':'Blocked'}))
+        save_preferences(ask_save)
+        gate.set();pump(.4)
+        assert 'cancelled' in status['text'] and not save.called
+    save_preferences(original)
     for kind,request,mode in [('look','Look at my screen','Blocked'),('save','Take a screenshot','Ask first'),
                               ('look','Look at my screen',None)]:
         gate.clear();started.clear()

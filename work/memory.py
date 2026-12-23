@@ -54,6 +54,16 @@ class Memory:
             ident=self._new(db)
         self.chat=ident
 
+    def ensure_chat(self):
+        """Start an empty chat if another instance deleted this one's selection."""
+        ident=self.chat
+        with self.connection() as db:
+            if db.execute('SELECT 1 FROM chats WHERE id=?',(ident,)).fetchone():return ident
+            db.execute('BEGIN IMMEDIATE')
+            ident=self._new(db)
+        self.chat=ident
+        return ident
+
     def select(self,ident):
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -88,8 +98,8 @@ class Memory:
             return db.execute("""SELECT id,datetime(stamp,'localtime') AS stamp,user,ja,en
                 FROM turns WHERE chat=? ORDER BY id DESC LIMIT ?""",(ident,limit)).fetchall()[::-1]
 
-    def context(self,question):
-        ident=self.chat
+    def context(self,question,ident=None):
+        if ident is None:ident=self.ensure_chat()
         recent=self.turns(ident,6)
         older=[]
         if len(recent)==6:
