@@ -105,12 +105,14 @@ class MicKey:
 
     def close(self):
         with self._lock:
+            if self.retiring.is_set():return
             self.retiring.set()
-            if not self.active:
-                if self.combo[1] and not self._done:
-                    self._cleanup.setdefault(self.combo,self.thread)
-                return
-        if self.active:
-            ctypes.windll.user32.PostThreadMessageW(self.tid,0x12,0,0)
-            # Wait for UnregisterHotKey and thread exit before publishing a replacement.
-            self.thread.join()
+            wake=self.active
+            self.active=False
+            if self.combo[1] and not self._done:
+                self._cleanup.setdefault(self.combo,self.thread)
+        # Never join a callback or native teardown on Tk. The worker removes
+        # its cleanup entry after unregistering, even if the wake-up fails.
+        if wake:
+            try:ctypes.windll.user32.PostThreadMessageW(self.tid,0x12,0,0)
+            except OSError:pass

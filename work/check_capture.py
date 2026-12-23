@@ -63,25 +63,23 @@ try:
     # Pause just before the final commit. Even restoring the old permission
     # cannot resurrect a save whose permission generation has expired.
     original=prefs
-    commit=actions.output_commit
     waiting=threading.Event()
     resume=threading.Event()
     results=[]
-    updates=[]
     class Gate:
         def __enter__(self):
-            if threading.current_thread() is not threading.main_thread():
-                waiting.set()
-                assert resume.wait(4)
-            else:updates.append(True)
+            waiting.set()
+            assert resume.wait(4)
             commit.acquire()
         def __exit__(self,*exc):commit.release()
+        def locked(self):return commit.locked()
     def publish():
         allowed=lambda:action_ui.authorized(globals(),epoch,(kind,),True)
         if kind=='note':results.append(actions.append_note('private',allowed))
         else:results.append(actions.save_image(Image.new('RGB',(8,8)),allowed))
-    with patch.object(actions,'output_commit',Gate()):
-        for kind in ('save','note'):
+    for kind in ('save','note'):
+        commit=actions.output_commits[kind]
+        with patch.dict(actions.output_commits,{kind:Gate()}):
             waiting.clear();resume.clear()
             epoch=action_ui.generation(globals(),(kind,))
             thread=threading.Thread(target=publish)
@@ -91,7 +89,7 @@ try:
             save_preferences(replace(original,permissions={**original.permissions,kind:'Blocked'}))
             save_preferences(original)
             resume.set();thread.join(3)
-    assert len(updates)==4 and results==[None,None] and not list(directory.iterdir())
+    assert results==[None,None] and not list(directory.iterdir())
     assert not (base/'Documents'/'Type T'/'Notes.txt').exists()
     # A blocked close must not hold the permission lock. Revoke a second
     # note queued behind that close while continuing to pump Tk.
@@ -100,11 +98,10 @@ try:
     actual_open=Path.open
     writes=[]
     class SlowNote:
-        def __enter__(self):return self
         def write(self,data):
             writes.append(data)
             return len(data)
-        def __exit__(self,*args):
+        def close(self):
             waiting.set()
             resume.wait(3)
     def open_note(path,*args,**kw):
@@ -124,6 +121,38 @@ try:
         assert beats and first_note.is_alive()
         resume.set();first_note.join(2);second_note.join(2)
         assert len(writes)==1 and results.count(None)==1 and len(results)==2
+    save_preferences(original)
+    # A blocked open can be cancelled before writing. A committed rename
+    # must finish before revocation takes effect, without blocking Tk.
+    def stalled_open(path,*args,**kw):
+        if path.name!='Notes.txt':return actual_open(path,*args,**kw)
+        waiting.set();assert resume.wait(3)
+        return SlowNote()
+    actual_rename=Path.rename
+    def stalled_rename(*args):
+        waiting.set();assert resume.wait(3)
+        return actual_rename(*args)
+    for kind in ('note','save'):
+        commit=actions.output_commits[kind]
+        waiting.clear();resume.clear();results.clear()
+        epoch=action_ui.generation(globals(),(kind,))
+        beats=[]
+        with patch.object(Path,'open',stalled_open),patch.object(Path,'rename',stalled_rename):
+            thread=threading.Thread(target=publish)
+            thread.start()
+            assert waiting.wait(2) and commit.locked()
+            app.after(10,lambda:beats.append(True))
+            if kind=='note':reset()
+            else:save_preferences(replace(original,permissions={**original.permissions,kind:'Blocked'}))
+            pump(.12)
+            assert beats and kind in actions.output_pending and action_ui.generation(globals(),(kind,))==epoch
+            resume.set();thread.join(2);pump(.18)
+            assert not actions.output_pending and action_ui.generation(globals(),(kind,))!=epoch
+            assert len(writes)==1 and len(results)==1
+            if kind=='note':assert results==[None]
+            else:
+                assert results[0].is_file() and prefs.permissions['save']=='Blocked'
+                results[0].unlink()
     save_preferences(original)
     def check_rename(*args):
         assert commit.locked()

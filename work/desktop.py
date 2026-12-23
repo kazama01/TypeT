@@ -544,7 +544,36 @@ def save_screen(event=None):
     if not busy and not app.grab_current():
         action_ui.dispatch(globals(),('save',''),preserve_draft=True,save_preview=True)
     return 'break'
+output_changes=[]
+def change_outputs(keys,apply):
+    # Tk is the sole writer of output_pending. Once paused, a worker either
+    # already holds its commit lock or will see the pause before touching disk.
+    keys=set(keys)
+    actions.output_pending.update(keys)
+    output_changes.append((keys,apply))
+    if len(output_changes)==1:drain_outputs()
+
+def drain_outputs(deferred=False):
+    keys,apply=output_changes[0]
+    if any(actions.output_commits[key].locked() for key in keys):
+        if not deferred:status.config(text='Waiting for the current file save to finish…')
+        app.after(40,drain_outputs,True)
+        return
+    try:
+        apply()
+    except (ValueError,OSError) as exc:
+        if not deferred:raise
+        status.config(text='Settings not saved · '+str(exc))
+    finally:
+        output_changes.pop(0)
+        for key in keys:
+            if not any(key in pending for pending,_ in output_changes):
+                actions.output_pending.discard(key)
+        if output_changes:app.after_idle(drain_outputs,True)
+
 def restore():
+    change_outputs(actions.output_commits,restore_chat)
+def restore_chat():
     global audio,chat_epoch,astra_notes,astra_next,last_reply
     global idle_context
     idle_context=None
@@ -552,7 +581,7 @@ def restore():
     web_sources.clear()
     astra_next=False
     route_info.set('')
-    with actions.output_commit:chat_epoch+=1
+    chat_epoch+=1
     astra_notes=''
     footer.config(text=mic_hint+'   ·   /astra   ·   VOICEVOX:ナースロボ＿タイプＴ',cursor='')
     voice_label.config(text='Voice  ·  Automatic')
@@ -573,11 +602,13 @@ def restore():
         update('Resumed  ·  '+a['stamp'][:16]+'  ·  History for earlier messages')
     else:update('Ready  ·  Text history saved locally')
 def reset():
+    change_outputs(actions.output_commits,new_chat)
+def new_chat():
     if memory:
         try:memory.new()
         except sqlite3.Error:
             update('Could not start a new chat. Check storage.');return
-    history.clear();restore()
+    history.clear();restore_chat()
 
 def show_history():
     if busy:return
@@ -1036,6 +1067,11 @@ restart_idle()
 hotkey=prefs.register(mic_pressed)
 mic_hint=prefs.hint(hotkey)
 def save_preferences(new):
+    keys={k for k in actions.output_commits if prefs.permissions.get(k)!=new.permissions.get(k)}
+    # A queued settings snapshot may change the baseline before this one runs.
+    if output_changes:keys.update(actions.output_pending)
+    change_outputs(keys,lambda:apply_preferences(new))
+def apply_preferences(new):
     global prefs,hotkey,mic_hint,latest,scene,cloud_generation
     hotkey=mic_settings.apply(hotkey,new,mic_pressed)
     switch_model=new.speech_model!=prefs.speech_model
@@ -1043,12 +1079,11 @@ def save_preferences(new):
         duck.stop()
         duck.start(new.background_volume,max(0,speech.duration+speech.started-time.perf_counter()))
     rescale=new.live_scale!=prefs.live_scale or new.enlarge_text!=prefs.enlarge_text
-    with actions.output_commit:
-        for key in permission_generation:
-            if prefs.permissions.get(key)!=new.permissions.get(key):permission_generation[key]+=1
-        if (prefs.cloud_voice,prefs.cloud_vocabulary,prefs.vocabulary)!=(new.cloud_voice,new.cloud_vocabulary,new.vocabulary):
-            cloud_generation+=1
-        prefs=new
+    for key in permission_generation:
+        if prefs.permissions.get(key)!=new.permissions.get(key):permission_generation[key]+=1
+    if (prefs.cloud_voice,prefs.cloud_vocabulary,prefs.vocabulary)!=(new.cloud_voice,new.cloud_vocabulary,new.vocabulary):
+        cloud_generation+=1
+    prefs=new
     restart_idle()
     if live is not None and rescale:
         live.since=time.monotonic()

@@ -132,8 +132,10 @@ def check_directory(directory):
         if current.is_symlink() or current.is_junction():
             raise OSError('Redirected Type T output folder')
 
-# Settings and chat changes hold this same lock when advancing generations.
-output_commit=threading.Lock()
+# Disk operations take only their own worker lock. Tk pauses new admissions
+# before checking locked(), then applies generation changes once writes finish.
+output_commits={kind:threading.Lock() for kind in ('save','note')}
+output_pending=set()
 
 def save_image(image,allowed=None):
     if allowed is not None and not allowed():return None
@@ -152,8 +154,8 @@ def save_image(image,allowed=None):
             f.write(encoded.getbuffer())
         # Windows rename is atomic and refuses to overwrite an existing capture.
         check_directory(directory)
-        with output_commit:
-            if allowed is not None and not allowed():return None
+        with output_commits['save']:
+            if 'save' in output_pending or (allowed is not None and not allowed()):return None
             temporary.rename(path)
             temporary=None
     finally:
@@ -165,18 +167,20 @@ def append_note(text,allowed=None):
     if allowed is not None and not allowed():return None
     path=output_directory('Documents')/'Notes.txt'
     data=(text+os.linesep).encode('utf8')
-    # Only note workers queue behind disk I/O. Settings can revoke queued
-    # writes even when a previous write or close is still in progress.
+    # Serialize through close, but release the commit lock after the single
+    # unbuffered append. Closing cannot flush any further note data.
     with _note_writer:
-        with output_commit:
-            if allowed is not None and not allowed():return None
         check_directory(path.parent)
         if path.is_symlink():raise OSError()
-        with path.open('ab',buffering=0) as f:
-            # Authorize one unbuffered append. Nothing is flushed on close.
-            with output_commit:
-                if allowed is not None and not allowed():return None
-            if f.write(data)!=len(data):raise OSError('Incomplete note')
+        f=None
+        try:
+            with output_commits['note']:
+                if 'note' in output_pending or (allowed is not None and not allowed()):return None
+                f=path.open('ab',buffering=0)
+                if 'note' in output_pending or (allowed is not None and not allowed()):return None
+                if f.write(data)!=len(data):raise OSError('Incomplete note')
+        finally:
+            if f is not None:f.close()
     return path
 
 SEARCH_SECONDS=8

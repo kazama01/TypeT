@@ -25,12 +25,38 @@ pending.start()
 try:
     assert old.retiring.wait(1)
     pending.join(.65)
-    assert pending.is_alive() and not switched
+    assert not pending.is_alive() and switched[0].active and not old.active
+    assert old.thread.is_alive() and MicKey.cleanup_pending(old.combo)
 finally:
     release.set()
     pending.join(2)
+    old.thread.join(2)
 assert not old.active and len(switched)==1
 switched[0].close()
+switched[0].thread.join(2)
+# The native unregistration itself may also stall. A successor must wait
+# off the caller thread and must not race the chord still owned by Windows.
+native_unregister=ctypes.windll.user32.UnregisterHotKey
+entered.clear();release.clear()
+def slow_unregister(*args):
+    entered.set()
+    assert release.wait(3)
+    return native_unregister(*args)
+with patch.object(ctypes.windll.user32,'UnregisterHotKey',slow_unregister):
+    first=MicKey(lambda:None,7,mic_settings.KEYS['F10'])
+    assert first.active
+    start=time.monotonic()
+    first.close()
+    assert time.monotonic()-start<.5 and entered.wait(1)
+    second=MicKey(lambda:None,*first.combo)
+    try:
+        assert not second.ready.is_set() and MicKey.cleanup_pending(first.combo)
+        release.set()
+        assert second.ready.wait(2) and second.active and not first.thread.is_alive()
+    finally:
+        release.set()
+        second.close()
+        second.thread.join(2)
 # Let Windows actually reserve the chord before the startup deadline, but
 # delay the result until a successor has been requested on the same thread.
 native=ctypes.windll.user32.RegisterHotKey
@@ -62,6 +88,7 @@ with patch.object(ctypes.windll.user32,'RegisterHotKey',delay_result),patch.obje
     finally:
         resume.set()
         second.close()
+        second.thread.join(2)
     assert calls==[True] and not MicKey.cleanup_pending(first.combo)
 mic_settings.FILE.write_text(json.dumps(asdict(mic_settings.Settings(key='F9',mods=7))))
 spending.path=Path(scratch.name)/'usage.db'
@@ -121,6 +148,7 @@ try:
             try:mic_settings.apply(hotkey,replace(prefs,key='F10'),mic_pressed)
             except PermissionError:pass
             else:raise AssertionError('Save should fail')
+        provisional.thread.join(2)
         assert snapshot()==baseline and not provisional.active and original.active
     pump(.2)
     assert not stream and not provisional.active and original.active
