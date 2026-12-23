@@ -459,6 +459,18 @@ try:
         received((live,clock,stamp,mark))
         report_vision((live,'first task',stamp,None,'OCR',mark))
         assert scene[0]=='first task'
+        # A missing handle, rejected exclusion or Windows error must leave
+        # no preview, registered handle or pending caption update.
+        for hwnd,error in ((None,None),(234,None),(345,OSError('unavailable'))):
+            before=set(app.winfo_children())
+            with patch.object(actions.user,'GetAncestor',return_value=hwnd), \
+                 patch.object(ctypes.windll.user32,'SetWindowDisplayAffinity',return_value=0,side_effect=error) as exclude, \
+                 patch.dict(globals(),refresh_scene=Mock()):
+                read_scene()
+                assert exclude.call_count==int(bool(hwnd))
+                assert set(app.winfo_children())==before and not preview_handles
+                assert 'Preview closed' in status['text']
+                refresh_scene.assert_not_called()
         read_scene()
     window=next(w for w in app.winfo_children() if isinstance(w,tk.Toplevel) and w.title().startswith('Local vision'))
     handle=actions.user.GetAncestor(window.winfo_id(),2)

@@ -36,14 +36,20 @@ def screen_opt_out(message):
     if location and re.search(r'\b(?:only|solely|exclusively|strictly|just on|nowhere else|'
                               r'keep|stays?|remains?)\b',words):
         return True
+    # An explicit prohibition takes priority even if the user names an
+    # unfamiliar destination or uses an unexpected verb for sharing.
+    if re.search(r'(?:^|\b(?:and|but|please|also|just|you) )(?:dont|don t|do not|never|'
+                 r'must not|mustnt|should not|shouldnt|refrain from)\b',words):
+        return True
     if re.search(r'\b(?:dont|don t|not|never|avoid|without) (?:ever )?(?:look|see|read|access|record|view)\b',words):
         return True
     # Check both orders, including "no uploads" and "it must not be sent".
     refusal=re.search(r'\b(?:no|not|never|nothing|dont|don t|without|avoid|skip|stop|disable|'
-                      r'refuse|refrain|cannot|cant|mustnt|shouldnt|wont)\b',words)
+                      r'refuse|refrain|cannot|cant|mustnt|shouldnt|wont|forbid|prohibit)\b',words)
     return bool(refusal and re.search(
         r'\b(?:send(?:ing)?|sent|uploads?|uploading|uploaded|shar(?:e|ed|ing)|transmit(?:ting|ted)?|'
-        r'forward(?:ing|ed)?|leave|leaving|cloud|online|internet|(?:chat ?)?gpt|open ?ai|api|'
+        r'forward(?:ing|ed)?|post(?:ing|ed)?|publish(?:ing|ed)?|leave|leaving|cloud|on ?line|'
+        r'web|websites?|www|internet|net|public(?:ly)?|third part(?:y|ies)|(?:chat ?)?gpt|open ?ai|api|'
         r'captur(?:e|ing)|screenshots?|external|servers?|network|remote)\b',words))
 
 RULES=[

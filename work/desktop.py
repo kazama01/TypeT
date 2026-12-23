@@ -285,9 +285,16 @@ def read_scene(event=None):
     label(win,'This text accompanies your next message.\nClose this window to continue.',9,clay).pack(padx=12,pady=6)
     button(win,'Close',win.destroy).pack(pady=10)
     win.update_idletasks()
-    hwnd=actions.user.GetAncestor(win.winfo_id(),2)
-    if hwnd:preview_handles.add(hwnd)
-    ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd),0x11)
+    # The caption must remain empty until Windows protects this exact window.
+    try:
+        hwnd=actions.user.GetAncestor(win.winfo_id(),2)
+        protected=hwnd and ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd),0x11)
+    except (OSError,tk.TclError):
+        protected=False
+    if not protected:
+        if win.winfo_exists():win.destroy()
+        status.config(text='Preview closed · Windows could not exclude it from capture.')
+        return
     token=live
     timer=None
     def cancel_tick(event):
@@ -295,6 +302,7 @@ def read_scene(event=None):
         preview_handles.discard(hwnd)
         if timer is not None:win.after_cancel(timer)
     win.bind('<Destroy>',cancel_tick)
+    preview_handles.add(hwnd)
     def tick():
         nonlocal timer
         timer=None

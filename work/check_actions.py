@@ -615,6 +615,11 @@ time.sleep(30)"""
     with patch.object(action_ui,'capture_hidden') as capture,patch.object(engine,'reply') as cloud, \
          patch.object(messagebox,'askyesno',return_value=True) as prompt:
         for request in ("Look at my screen and don't send it to GPT",
+                        "Look at my screen and don't put it on the web",
+                        "Read my screen and don’t put it anywhere else",
+                        'Check my screen and describe it without posting it anywhere',
+                        'Analyze my screen and explain it without using the web',
+                        'Can you see my desktop? No third parties.',
                         'Read my screen and DON’T upload it, please!',
                         'Check my screen and keep this local-only.',
                         'Look at my screen and use local OCR only',
@@ -635,6 +640,7 @@ time.sleep(30)"""
         action_ui.dispatch(globals(),('look','Read this window. Do not send anything.'))
         preview(fake)
         for request in ('Keep it on this device. No uploads.', 'Describe it off‑line.',
+                        'Do not put this on the web.',
                         'Process this only on my machine.'):
             run(request)
             assert shot is fake and status['text']==actions.SCREEN_SKIPPED
@@ -646,6 +652,8 @@ time.sleep(30)"""
     assert not actions.screen_opt_out('Look at my screen and explain why there is no signal')
     assert not actions.screen_opt_out('Explain the error on my computer')
     assert not actions.screen_opt_out('Read only the highlighted line')
+    assert not actions.screen_opt_out("I don't understand the error on my screen")
+    assert not actions.screen_opt_out('Explain this web page')
     for key,command in [('look','Look at my screen'),('save','Take a screenshot')]:
         with patch.object(action_ui,'_grab_image') as grab:
             run(command)
