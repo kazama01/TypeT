@@ -1,10 +1,42 @@
 """Exercise both FTS deletion paths on disposable conversation databases."""
 from pathlib import Path
 import sqlite3
+from contextlib import contextmanager
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from memory import Memory
+
+def check_selection(path):
+    first=Memory(path)
+    target=first.chat
+    first.new()
+    second=Memory(path)
+    connection=first.connection
+    blocked=[]
+    def before_update(sql):
+        if sql.startswith('UPDATE state'):
+            with second.connection() as other:
+                other.execute('PRAGMA busy_timeout=20')
+                try:other.execute('DELETE FROM chats WHERE id=?',(target,))
+                except sqlite3.OperationalError as error:blocked.append('locked' in str(error))
+    @contextmanager
+    def traced():
+        with connection() as db:
+            db.set_trace_callback(before_update)
+            yield db
+    with patch.object(first,'connection',traced):
+        first.select(target)
+    assert blocked==[True] and Memory(path).chat==target
+    second.delete(target)
+    try:first.select(target)
+    except sqlite3.IntegrityError:pass
+    else:raise AssertionError('Selected a deleted chat')
+    with second.connection() as db:
+        db.execute('UPDATE state SET active=?',(target,))
+    repaired=Memory(path)
+    assert repaired.chat!=target and repaired.chat==Memory(path).chat
+    repaired.save(repaired.chat,'after repair',dict(ja='test',en='test'))
 
 
 def segments(store):
@@ -32,6 +64,7 @@ def check(path,version):
 
 
 with TemporaryDirectory() as tmp:
+    check_selection(Path(tmp)/'race.db')
     store=Memory(Path(tmp)/'selection.db')
     b=store.chat
     answer=dict(ja='test',en='test')

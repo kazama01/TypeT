@@ -30,7 +30,7 @@ class Memory:
                 db.execute("INSERT INTO terms(terms,rank) VALUES('secure-delete',1)")
                 # Remove segments left behind by deletions in earlier app versions.
                 db.execute("INSERT INTO terms(terms) VALUES('rebuild')")
-            active=db.execute('SELECT active FROM state WHERE id=1').fetchone()
+            active=db.execute('SELECT active FROM state JOIN chats ON chats.id=state.active WHERE state.id=1').fetchone()
             self.chat=active[0] if active else self._new(db)
 
     @contextmanager
@@ -56,6 +56,7 @@ class Memory:
 
     def select(self,ident):
         with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
             if not db.execute('SELECT 1 FROM chats WHERE id=?',(ident,)).fetchone():
                 raise sqlite3.IntegrityError('Chat no longer available')
             db.execute('UPDATE state SET active=?',(ident,))

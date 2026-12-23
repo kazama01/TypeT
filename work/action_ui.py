@@ -172,13 +172,17 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
     elif kind=='click':
         _dispatch_click(g,ask,finish)
     elif kind=='type':
+        def insert_text():
+            return actions.insert(actions.notepad_target(),arg)
+        def inserted(sent):
+            if sent:finish('Text sent to Notepad')
+            else:update('No active Notepad editor · Cancelled')
         def countdown(n):
             if n:
                 update(f'Focus Notepad · Inserting in {n} s · Esc cancels here',True)
                 g['typing_timer']=root.after(1000,countdown,n-1)
                 return
             g['typing_timer']=None
-            target=actions.notepad_target()
-            if actions.insert(target,arg):finish('Text sent to Notepad')
-            else:update('No active Notepad editor · Cancelled')
+            update('Inserting in Notepad…',True)
+            g['worker'](insert_text,inserted,'Could not insert text in Notepad.')
         countdown(4)

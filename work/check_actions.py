@@ -170,6 +170,26 @@ try:
                 result.destroy()
     pet.show();pump()
     run('Type in Notepad hello');escape();assert not actions.insert.called
+    workers.clear();beats.clear()
+    completed=[]
+    def find_editor():
+        workers.append(threading.get_ident())
+        return (1,2)
+    def slow_insert(target,text):
+        assert target==(1,2) and text=='hello'
+        workers.append(threading.get_ident())
+        time.sleep(1)
+        return True
+    def trace_status(*args,**kwargs):
+        if kwargs.get('text')=='Text sent to Notepad':completed.append(threading.get_ident())
+        return configure(*args,**kwargs)
+    configure=status.config
+    with patch.object(actions,'notepad_target',find_editor),patch.object(actions,'insert',slow_insert), \
+         patch.object(status,'config',trace_status):
+        run('Type in Notepad hello')
+        heartbeat();idle()
+        assert beats.count(2)>=3 and len(workers)==2 and threading.get_ident() not in workers
+        assert completed==[threading.get_ident()] and not field.get()
     run('Look at my screen and open Rider');pump(.55);idle()
     assert sent==[('open Rider',(120,80))] and actions.launch.call_count==1
     assert not field.get()

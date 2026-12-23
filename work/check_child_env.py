@@ -42,8 +42,10 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
                          else [b'Vulkan2: NVIDIA GeForce RTX 5060'])
             def spawn(args,**kw):
                 if '--list-devices' not in args:return launch.return_value
-                proc=Mock(returncode=0)
-                proc.communicate.return_value=(next(outputs),None)
+                proc=Mock()
+                proc.wait.return_value=0
+                proc.poll.return_value=0
+                kw['stdout'].write(next(outputs))
                 return proc
             launch.side_effect=spawn
             with patch.object(Path,'is_file',return_value=True):
@@ -60,12 +62,12 @@ stop=threading.Event()
 blocked=threading.Event()
 proc=Mock()
 proc.poll.return_value=None
-def communicate(timeout=None):
-    if timeout is None:return b'',None
+def wait(timeout=None):
+    if timeout==1:return 1
     blocked.set()
     stop.wait(timeout)
     raise subprocess.TimeoutExpired('probe',timeout)
-proc.communicate.side_effect=communicate
+proc.wait.side_effect=wait
 with patch.object(Path,'is_file',return_value=True),patch.object(subprocess,'Popen',return_value=proc) as launch:
     viewer=local_vision.Viewer(stop,intel=True)
     thread=threading.Thread(target=viewer.start)
@@ -75,5 +77,6 @@ with patch.object(Path,'is_file',return_value=True),patch.object(subprocess,'Pop
     assert not thread.is_alive()
     launch.assert_called_once()
     proc.kill.assert_called_once()
-    assert proc.communicate.call_args.kwargs=={}
+    assert proc.wait.call_args.kwargs=={'timeout':1}
+    proc.communicate.assert_not_called()
 print('PASS: credentials isolated, app registration checked, GPU probe cancelled and reaped')

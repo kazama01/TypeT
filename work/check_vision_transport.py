@@ -72,7 +72,19 @@ try:
         assert requests==[2]
     assert viewer.call('/health')=={'status':'ok'}
     image=Image.new('RGB',(32,32),'navy')
-    assert viewer.describe(image)=='synthetic'
+    snapshots.clear();requests.clear()
+    with patch.object(psutil,'net_connections',side_effect=snapshot), \
+         patch.object(http.client.HTTPConnection,'request',send):
+        assert viewer.describe(image)=='synthetic'
+        assert requests==[2]
+    with patch.object(psutil,'net_connections',return_value=[]), \
+         patch.object(http.client.HTTPConnection,'request') as sent, \
+         patch.object(viewer.stop,'wait',return_value=True) as cancel:
+        try:viewer.describe(image)
+        except RuntimeError as exc:assert 'Cannot verify' in str(exc)
+        else:raise AssertionError('Missing TCP ownership should cancel')
+        cancel.assert_called_once()
+        sent.assert_not_called()
     # Simulate a new listener after a successful health check.
     with socket.socket() as listener:
         listener.bind(('127.0.0.1',0))
