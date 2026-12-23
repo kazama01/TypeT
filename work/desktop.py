@@ -1409,7 +1409,7 @@ def record(cancel=False):
             chunks.clear();update('Recording cancelled · Nothing sent');return
         update('Transcribing · GPT-Transcribe' if prefs.cloud_voice else f'Transcribing locally · {engine.speech_name}',True)
         recording_prefs=prefs
-        may_send=recording_auto_send and recording_prefs.auto_send
+        may_send=recording_prefs.auto_send
         consent=cloud_generation
         def cloud_allowed():
             return (not closing.is_set() and consent==cloud_generation and prefs.cloud_voice and
@@ -1444,7 +1444,7 @@ def record(cancel=False):
             if prefs.review_acronyms and engine.VSR_VARIANT.search(t):
                 status.config(text='Did you mean VSR? Click here to replace or Send to keep.')
                 return
-            if may_send and shot is None and prefs.auto_send:submit(auto_sent=True)
+            if recording_auto_send and may_send and shot is None and prefs.auto_send:submit(auto_sent=True)
         worker(listen,ready,'Could not understand the recording.');return
 
     if field.get().strip():
@@ -1608,6 +1608,10 @@ def invalidate_requests(new,keys):
 
 model_loading=None
 def save_preferences(new,prepared=None):
+    global recording_auto_send
+    # A new recording is the only way to grant auto-send again. Revoke
+    # immediately, even if another setting needs a worker or a commit lock.
+    if not new.auto_send:recording_auto_send=False
     keys={k for k in actions.output_commits if prefs.permissions.get(k)!=new.permissions.get(k)}
     def revoke_pending():
         # Do not wait for an unrelated native or disk operation to cancel uploads.
@@ -1636,10 +1640,15 @@ def apply_preferences(new,prepared=None):
             if model is not None:
                 try:save_preferences(new,(ticket,model));return
                 except (OSError,ValueError) as exc:message='Settings not saved · '+str(exc)
-            else:message='Settings not saved · Model unavailable · Still using '+engine.speech_name
-            if model_loading is ticket:
-                model_loading=None
-                if foreground_cancel is None:update(message)
+            else:message='Settings not saved · Model unavailable · Still using '+str(engine.speech_name)
+            if prefs.cloud_voice and not new.cloud_voice:
+                message+=' · Cloud Voice is still enabled.'
+            owned=model_loading is ticket
+            if owned:model_loading=None
+            if owned and foreground_cancel is None:update(message)
+            else:
+                owner=pet.chat if globals().get('pet') and pet.active else app
+                messagebox.showwarning('Type T · Settings',message,parent=owner)
         worker(prepare,ready)
         return
     hotkey=mic_settings.apply(hotkey,new,mic_pressed)

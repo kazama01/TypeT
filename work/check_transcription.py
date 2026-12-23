@@ -104,7 +104,16 @@ try:
             idle()
         assert not sent and field.get()=='Review me',phase
     field.delete(0,'end')
-    prefs=original_prefs
+    save_preferences(replace(original_prefs,auto_send=True))
+    with patch.object(engine,'recognize',return_value=('Keep this draft','local')):
+        record();record()
+        # Tk has not consumed the transcription completion yet.
+        save_preferences(replace(prefs,auto_send=False))
+        save_preferences(replace(prefs,auto_send=True))
+        idle()
+        assert not sent and field.get()=='Keep this draft'
+    field.delete(0,'end')
+    save_preferences(original_prefs)
     verify_cloud()
     print('Starting model',engine.speech_name)
     from unittest.mock import patch

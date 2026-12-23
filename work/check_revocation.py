@@ -59,18 +59,23 @@ def test_pending_settings():
 
 def test_model_ownership():
     other='base.en' if prefs.speech_model=='small.en' else 'small.en'
-    new=replace(prefs,speech_model=other)
+    new=replace(prefs,speech_model=other,cloud_voice=False)
     jobs=[]
     with patch.object(engine,'prepare_speech',side_effect=OSError()), \
-         patch.dict(globals(),worker=lambda fn,done:jobs.append((fn,done))):
+         patch.object(messagebox,'showwarning') as warning, \
+         patch.dict(globals(),prefs=replace(prefs,cloud_voice=True),worker=lambda fn,done:jobs.append((fn,done))):
         save_preferences(new)
         first=engine.speech_generation
         save_preferences(new)
         assert first.is_set() and len(jobs)==2 and busy
         jobs[0][1](jobs[0][0]())
         assert busy and 'Loading' in status['text']
+        warning.assert_not_called()
         owner=begin_foreground('Working')
         jobs[1][1](jobs[1][0]())
+        warning.assert_called_once()
+        assert 'Settings not saved' in warning.call_args.args[1]
+        assert 'Cloud Voice is still enabled' in warning.call_args.args[1]
         assert busy and foreground_cancel is owner and status['text']=='Working'
     update('Ready')
 
