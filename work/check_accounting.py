@@ -60,10 +60,17 @@ with tempfile.TemporaryDirectory() as tmp,patch.object(spending,'path',Path(tmp)
     # A startup dependency failure must release the suspended worker and
     # preserve the cause. No search can have run before it is resumed.
     before=spending.web_calls()[0]
-    with patch.dict(sys.modules,{'psutil':None}):
+    children=[]
+    original_spawn=guarded.spawn
+    def observed_spawn(*args,**kw):
+        child=original_spawn(*args,**kw)
+        children.append(child)
+        return child
+    with patch.dict(sys.modules,{'psutil':None}),patch.object(guarded,'spawn',observed_spawn):
         try:guarded.run_cli([sys._base_executable,'-I','-S','-c','pass'],cwd=tmp,env=child_env(),timeout=3)
         except ModuleNotFoundError:pass
         else:raise AssertionError('Expected worker startup failure')
+    assert len(children)==1 and children[0].poll() is not None
     assert spending.web_calls()[0]==before
 
     # Exercise the real pipe and job teardown with a local worker. Even a
@@ -99,6 +106,13 @@ sys.exit(1 if {phase!r}=='failure' else 0)
     summary=spending.summary
     entered=threading.Event()
     release=threading.Event()
+    contested=threading.Event()
+    lock=spending._publication
+    class ObservePublication:
+        def __enter__(self):
+            if lock.locked():contested.set()
+            lock.acquire()
+        def __exit__(self,*args):lock.release()
     def pause(**kwargs):
         snapshot=summary(**kwargs)
         if 'result' in kwargs:
@@ -107,12 +121,12 @@ sys.exit(1 if {phase!r}=='failure' else 0)
         return snapshot
     result=SimpleNamespace(id='test',service_tier='default',
         usage=SimpleNamespace(input_tokens=10,output_tokens=5,input_tokens_details=None))
-    with patch.object(spending,'summary',pause),ThreadPoolExecutor(2) as pool:
+    with patch.object(spending,'summary',pause),patch.object(spending,'_publication',ObservePublication()),ThreadPoolExecutor(2) as pool:
         chat=pool.submit(spending.log,result)
         try:
             assert entered.wait(2)
             audio=pool.submit(spending.log_audio,10)
-            assert not spending.changes.qsize()
+            assert contested.wait(2) and not spending.changes.qsize()
         finally:release.set()
         chat.result(3);audio.result(3)
     assert spending.changes.get_nowait()[0]==1

@@ -27,7 +27,7 @@ def test_pending_settings():
     save_preferences(shared)
     started=threading.Event()
     release=threading.Event()
-    def prepare(name):
+    def prepare(name,*,ticket):
         started.set()
         assert release.wait(5)
         raise OSError('synthetic model unavailable')
@@ -56,6 +56,23 @@ def test_pending_settings():
             finally:release.set()
             idle()
             assert prefs==shared
+
+def test_model_ownership():
+    other='base.en' if prefs.speech_model=='small.en' else 'small.en'
+    new=replace(prefs,speech_model=other)
+    jobs=[]
+    with patch.object(engine,'prepare_speech',side_effect=OSError()), \
+         patch.dict(globals(),worker=lambda fn,done:jobs.append((fn,done))):
+        save_preferences(new)
+        first=engine.speech_generation
+        save_preferences(new)
+        assert first.is_set() and len(jobs)==2 and busy
+        jobs[0][1](jobs[0][0]())
+        assert busy and 'Loading' in status['text']
+        owner=begin_foreground('Working')
+        jobs[1][1](jobs[1][0]())
+        assert busy and foreground_cancel is owner and status['text']=='Working'
+    update('Ready')
 
 def test_microphone():
     class Input:
@@ -661,7 +678,17 @@ def test_live_delivery():
         fallback=change=='fallback'
         ttl=SCENE_TTL
         def approve(*args,**kwargs):
-            app.after(20,lambda:received((live,image,time.monotonic(),mark)))
+            # Mirror watch(): only produce the test frame after the dialog
+            # closes and the Windows clock advances beyond its last tick.
+            token=live
+            def next_frame():
+                if token is not live:return
+                stamp=time.monotonic()
+                if stamp<=token.capture_after:
+                    app.after(10,next_frame)
+                    return
+                received((token,image,stamp,mark))
+            app.after_idle(next_frame)
             return True
         with patch.object(engine,'reply',choose),patch.object(messagebox,'askyesno',side_effect=approve), \
              patch.object(routing,'configured_key',return_value=None if fallback else 'test'), \
@@ -1369,17 +1396,19 @@ def test_images():
              patch.object(routing,'codex_env',env),patch.object(routing,'run_cli') as send:
             if route=='Astra':globals()['astra_next']=True
             action_ui.dispatch(globals(),('look','read the screen'))
-            pump(.75)
-            assert started.is_set(),route
-            if route=='shutdown':closing.set()
-            else:save_preferences(replace(enabled,permissions={**enabled.permissions,'look':'Blocked'}))
-            resume.set();pump(.65)
+            try:
+                wait_until(started.is_set)
+                if route=='shutdown':closing.set()
+                else:save_preferences(replace(enabled,permissions={**enabled.permissions,'look':'Blocked'}))
+            finally:resume.set()
+            wait_until(lambda:not busy and not astra_pending)
             send.assert_not_called()
             assert client.responses.create.call_count==int(route=='fallback')
             assert 'cancelled' in status['text'].lower(),status['text']
 
 try:
     test_models()
+    test_model_ownership()
     test_pending_settings()
     test_microphone()
     test_voice_transport()

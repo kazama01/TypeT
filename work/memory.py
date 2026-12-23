@@ -127,6 +127,11 @@ class Memory:
 
     def save(self,ident,user,answer,*,check=None,timeout=3):
         with self.connection(timeout=timeout) as db:
+            # In rollback mode, acquire the reader-blocking lock before
+            # checking authorization so COMMIT cannot wait behind a reader.
+            if check is not None:
+                db.execute('BEGIN EXCLUSIVE')
+                check()
             # The insert checks chat identity atomically, even if another
             # window deleted it while this connection waited for a lock.
             try:

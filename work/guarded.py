@@ -32,15 +32,20 @@ def launch_until(create,stop,deadline,slot):
     except BaseException:
         slot.release()
         raise
-    while not stop.is_set():
+    # A changeable permission predicate must never undo cancellation
+    # between leaving the poll loop and transferring process ownership.
+    while True:
+        cancelled=stop.is_set()
+        if cancelled:break
         left=deadline-time.monotonic()
         if left<=0 or ready.wait(min(.02,left)):break
     with lock:
-        if stop.is_set() or time.monotonic()>=deadline:abandoned=True
+        cancelled=cancelled or stop.is_set()
+        if cancelled or time.monotonic()>=deadline:abandoned=True
         elif isinstance(result,BaseException):raise result
         else:return result
     if result is not None and not isinstance(result,BaseException):dispose(result)
-    if stop.is_set():return None
+    if cancelled:return None
     raise TimeoutError('Worker launch timed out')
 
 def dispose(proc):

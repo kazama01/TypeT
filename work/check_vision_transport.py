@@ -1,6 +1,7 @@
 """Exercise loopback ownership with synthetic images and no GPU or API calls."""
 from pathlib import Path
 import socket
+import tempfile
 import subprocess
 import sys
 import threading
@@ -93,7 +94,7 @@ def read_signal(proc,timeout=6):
     if not lines or not lines[0]:raise RuntimeError('Worker exited before readiness')
     return lines[0]
 
-def check_abrupt_exit(server,timeout=6):
+def check_abrupt_exit(server,timeout=6,*,silent=False):
     # Launch the supervisor directly so kill() cannot leave a venv redirector's
     # child blocked in the readiness handshake.
     packages=str(Path(sys.prefix)/'Lib'/'site-packages')
@@ -103,6 +104,10 @@ def check_abrupt_exit(server,timeout=6):
     child=None
     try:
         child=psutil.Process(int(read_signal(parent)))
+        if silent:
+            try:read_signal(parent,timeout)
+            except TimeoutError:return
+            raise AssertionError('Silent server accepted')
         port=int(read_signal(parent,timeout))
         with socket.create_connection(('127.0.0.1',port),timeout=2):pass
         parent.stdin.write(b'\n');parent.stdin.flush()
@@ -124,9 +129,7 @@ def check_abrupt_exit(server,timeout=6):
                 raise
 
 check_abrupt_exit(SERVER)
-try:check_abrupt_exit('import time; time.sleep(30)',timeout=1)
-except TimeoutError:pass
-else:raise AssertionError('Silent server accepted')
+check_abrupt_exit('import time; time.sleep(30)',timeout=1,silent=True)
 print('PASS: abrupt parent exit closed the synthetic server and listener')
 
 # Kill the supervisor before resume. Exercise each production stream layout.
@@ -142,21 +145,24 @@ with tempfile.TemporaryFile() as output:
         'app':(actions.spawn_guarded,null,output,null),
         'helper':(isolated.spawn,pipe,pipe,null)
     }[sys.argv[1]]
-    p=launch([sys._base_executable,'-I','-S','-c','pass'],stdin=src,stdout=sink,stderr=err,
+    payload="import pathlib,sys,time;pathlib.Path(sys.argv[1]).touch();time.sleep(30)"
+    p=launch([sys._base_executable,'-I','-S','-c',payload,sys.argv[3]],stdin=src,stdout=sink,stderr=err,
              env=local_vision.child_env(),creationflags=subprocess.CREATE_NO_WINDOW)
     print(p.pid,flush=True)
     sys.stdin.readline()
 """
 for role in ('probe','server','app','helper'):
-    with subprocess.Popen([sys._base_executable,'-c',probe_parent,role,str(Path(sys.prefix)/'Lib'/'site-packages')],
+    with tempfile.TemporaryDirectory() as folder,subprocess.Popen(
+                          [sys._base_executable,'-c',probe_parent,role,str(Path(sys.prefix)/'Lib'/'site-packages'),str(Path(folder)/'ran')],
                           cwd=Path(__file__).resolve().parent,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                           env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW) as parent:
         child=psutil.Process(int(read_signal(parent)))
         try:
-            assert child.is_running()
+            assert child.is_running() and child.status()==psutil.STATUS_STOPPED
             parent.kill()
             parent.wait(timeout=5)
             child.wait(timeout=4)
+            assert not (Path(folder)/'ran').exists()
         finally:
             if child.is_running():child.kill()
 print('PASS: suspended probes, server and helpers exited with their supervisor')
@@ -344,18 +350,22 @@ def check_probe_launch():
             until=time.monotonic()+2
             while local_vision._probe_launch.locked() and time.monotonic()<until:time.sleep(.01)
             assert len(children)==1 and children[0].poll() is not None and children[0].stdout.closed
+    clock=Mock(wraps=time)
+    clock.monotonic.return_value=time.monotonic()
+    waited=[]
     def late_exit(command,**kwargs):
         proc=spawn_suspended([sys._base_executable,'-I','-S','-c','pass'],**kwargs)
         wait=proc.wait
         def delayed_wait(timeout):
-            assert timeout<=.08
-            time.sleep(.1)
-            return wait(1)
+            result=wait(3)
+            waited.append(timeout)
+            clock.monotonic.return_value+=20
+            return result
         proc.wait=delayed_wait
         return proc
-    with patch.object(local_vision,'spawn_guarded',late_exit):
-        try:probe_devices(threading.Event(),options,.08)
-        except TimeoutError:pass
+    with patch.object(local_vision,'spawn_guarded',late_exit),patch.object(local_vision,'time',clock):
+        try:probe_devices(threading.Event(),options,10)
+        except TimeoutError:assert len(waited)==1
         else:raise AssertionError('Late GPU discovery result accepted')
 check_probe_launch()
 for cancel in (True,False):

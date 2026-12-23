@@ -19,6 +19,14 @@ m.restore()
 assert other.SimpleAudioVolume.v==.8 and late.SimpleAudioVolume.v==.6
 m.lower([other],0);assert other.SimpleAudioVolume.v==0
 m.restore();assert other.SimpleAudioVolume.v==.8
+second=audio_duck.Mixer(99)
+m.lower([other],50);second.lower([other],50)
+assert other.SimpleAudioVolume.v==.4 and not second.saved
+m.restore()
+second.lower([other],50)
+assert other.SimpleAudioVolume.v==.4
+second.restore()
+assert other.SimpleAudioVolume.v==.8
 helper=audio_duck.Ducking()
 helper.warm();proc=helper.proc
 helper.close();assert proc.wait(timeout=8)==0

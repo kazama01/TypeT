@@ -143,6 +143,20 @@ old=memory.chat;reset();gate.set();pump(1.5)
 assert not astra_pending and not astra_notes and not speech
 assert len(memory.turns(old))==3 and not memory.turns(memory.chat)
 assert Memory(memory.path).chat==memory.chat
+# Return to the original chat before the background answer arrives.
+gate.clear()
+with patch.object(messagebox,'askyesno',return_value=True):
+    pet.entryvar.set('Hey Astra, question');pet.send_text();idle()
+assert astra_pending
+origin=memory.chat
+reset()
+memory.select(origin);restore_chat()
+gate.set()
+deadline=time.monotonic()+6
+while astra_pending and time.monotonic()<deadline:pump(.05)
+assert len(memory.turns(origin))==1 and not astra_pending
+assert not astra_notes and not speech and not last_reply
+reset()
 with patch.object(engine,'reply') as reply:
     for prefix in ('','/astra ','/web '):
         draft=prefix+'x'*900+'!'

@@ -36,7 +36,9 @@ def run(operation,args,deadline,allowed=None,begin=None):
         try:
             while not done.wait(min(.04,max(0,deadline-time.monotonic()))):check()
         except Exception:
-            if proc.poll() is None:proc.kill()
+            # A descendant may still own stdout even after the root exits.
+            # The caller closes the job only after this watcher has joined.
+            if not kernel.TerminateJobObject(job,1) and proc.poll() is None:proc.kill()
     watcher=threading.Thread(target=monitor,daemon=True)
     try:
         job=resume(proc,stop)
@@ -76,7 +78,11 @@ def run(operation,args,deadline,allowed=None,begin=None):
         if job:kernel.CloseHandle(job)
         if proc.poll() is None:proc.kill()
         proc.wait()
-        proc.stdin.close();proc.stdout.close()
+        # A buffered close may retry a failed write. Preserve the original
+        # cancellation or timeout and always release both pipe handles.
+        for pipe in (proc.stdin,proc.stdout):
+            try:pipe.close()
+            except OSError:pass
 
 def main():
     sys.path.extend([sys.argv[1],str(Path(__file__).resolve().parent)])

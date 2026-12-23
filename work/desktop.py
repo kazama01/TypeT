@@ -13,6 +13,7 @@ duck=audio_duck.Ducking()
 last_reply=''
 typing_timer=None
 astra_pending=False
+background_worker=None
 astra_next=False
 astra_preflight=None
 astra_notes=''
@@ -189,6 +190,8 @@ def costs(event=None):
     if searches is not None:
         info+=f'\n\nCodex web searches · {searches[1]} today · {searches[0]} total\nCodex runs the searches. Luna interprets /web and /astra first.\nAPI estimates include these checks, even if you decline.'
     else:info+='\n\nCodex web searches · Usage unavailable'
+    warning=spending.last_unresolved()
+    if warning:info+='\n\nBackground usage uncertain at shutdown ('+warning+'). Check provider usage.'
     messagebox.showinfo('Type T · Estimated API spend',info+
         '\n\nGPT-6 Luna · USD per million tokens\nStandard   $0.10 input   $0.01 cached   $0.50 output'
         '\nFast   $0.20 input   $0.02 cached   $1.00 output'
@@ -566,7 +569,7 @@ def load():
     import engine,sounddevice as sd,numpy as np
     import acknowledgments as cues
     acknowledgments.update(cues.load(engine.render_reply))
-    engine.start_speech(prefs.speech_model)
+    engine.start_speech(prefs.speech_model,closing=closing)
     events.put((lambda text:update(text,True),'Opening chat history…'))
     return load_history()
 def loaded(result):
@@ -1076,7 +1079,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
     save_failed=False
     heard.config(text='You  ·  '+text[:65]+('…' if len(text)>65 else ''))
     def start_background():
-        global astra_next,astra_pending,pending_label
+        global astra_next,astra_pending,pending_label,background_worker
         if not request_allowed() or (check_context and cancel is not astra_preflight):
             update(task_label+' cancelled');return
         astra_next=False
@@ -1086,7 +1089,8 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         preview(None)
         if screen_question is None:field.delete(0,'end')
         update(task_label+' is working · You can keep chatting')
-        threading.Thread(target=background,daemon=True).start()
+        background_worker=threading.Thread(target=background,daemon=True)
+        background_worker.start()
         acknowledge('web' if web else 'astra')
     if not background_turn and not astra_pending:
         if image is not None:route_info.set(f'Screen image · {image.width} × {image.height}')
@@ -1317,7 +1321,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             messagebox.showwarning('Type T memory','This reply could not be saved. Check local storage.')
     def arrive(a,deadline=None):
         global astra_pending,astra_notes
-        selected=memory.chat==ident if memory else epoch==chat_epoch
+        selected=epoch==chat_epoch and (not memory or memory.chat==ident)
         # Text-only Astra can finish in its original saved chat. Web and
         # screen grants belong exclusively to the active conversation.
         if not selected and (not memory or web or screen_allowed is not None):
@@ -1327,7 +1331,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         if selected and (busy or stream is not None or speech is not None or app.tk.call('grab','current',app)):
             app.after(250,arrive,a,deadline);return
         try:
-            if not accept_reply(a,arrive,deadline):return
+            if not isinstance(a,routing.UncertainDelivery) and not accept_reply(a,arrive,deadline):return
         except (routing.RequestCancelled,web_lookup.WebCancelled) as error:a=error
         astra_pending=False
         if not selected:return
@@ -1378,17 +1382,34 @@ status.bind('<Button-1>',replace_acronym)
 
 last_recognizer=''
 recognition_cancel=None
+def release_input():
+    global stream
+    device,stream=stream,None
+    if device is None:return True
+    ok=True
+    try:device.stop()
+    except Exception:ok=False
+    try:device.close()
+    except Exception:ok=False
+    return ok
+
+recording_auto_send=False
 def record(cancel=False):
+    global recording_auto_send
     global stream,timer,chunks,rate,recognition_cancel
     restart_idle()
     if busy and stream is None:return
     if stream is not None:
-        app.after_cancel(timer);stream.stop();stream.close();stream=None
+        app.after_cancel(timer)
+        released=release_input()
         mic.config(text='●  Dictate' if shot is not None else '●  Talk')
+        if not released:
+            chunks.clear();update('Microphone disconnected · Recording discarded. Try again.');return
         if cancel:
             chunks.clear();update('Recording cancelled · Nothing sent');return
         update('Transcribing · GPT-Transcribe' if prefs.cloud_voice else f'Transcribing locally · {engine.speech_name}',True)
         recording_prefs=prefs
+        may_send=recording_auto_send and recording_prefs.auto_send
         consent=cloud_generation
         def cloud_allowed():
             return (not closing.is_set() and consent==cloud_generation and prefs.cloud_voice and
@@ -1423,7 +1444,7 @@ def record(cancel=False):
             if prefs.review_acronyms and engine.VSR_VARIANT.search(t):
                 status.config(text='Did you mean VSR? Click here to replace or Send to keep.')
                 return
-            if shot is None and prefs.auto_send:submit(auto_sent=True)
+            if may_send and shot is None and prefs.auto_send:submit(auto_sent=True)
         worker(listen,ready,'Could not understand the recording.');return
 
     if field.get().strip():
@@ -1432,14 +1453,14 @@ def record(cancel=False):
     try:
         rate=int(sd.query_devices(kind='input')['default_samplerate'])
         detector=mic_control.Endpoint(rate,prefs.pause if prefs.auto_stop else 65000)
-        stream=sd.RawInputStream(samplerate=rate,channels=1,dtype='int16',callback=lambda d,*args:chunks.append(bytes(d)))
+        stream=sd.RawInputStream(samplerate=rate,channels=1,dtype='int16',callback=lambda d,*args,batch=chunks:batch.append(bytes(d)))
         stream.start()
     except Exception:
-        if stream is not None:stream.close()
-        stream=None;update('Check your microphone permission or type below.');return
+        release_input()
+        update('Check your microphone permission or type below.');return
     begin_foreground(f'Listening…  ·  Speak now  ·  {prefs.maximum} s max')
-    sending=shot is None and prefs.auto_send
-    mic.config(text='Finish + send' if sending else 'Finish',state='normal')
+    recording_auto_send=shot is None and prefs.auto_send
+    mic.config(text='Finish + send' if recording_auto_send else 'Finish',state='normal')
     origin=stream
     start=time.monotonic()
     cursor=0
@@ -1461,7 +1482,7 @@ def record(cancel=False):
         if detector.started:
             action='Pause' if prefs.auto_stop else 'Press Finish'
             status.config(text='Finishing…' if prefs.auto_stop and detector.quiet>=10 else
-                          f'Hearing you  ·  {action} to '+('send' if sending else 'review'))
+                          f'Hearing you  ·  {action} to '+('send' if recording_auto_send and prefs.auto_send else 'review'))
         timer=app.after(50,monitor)
     timer=app.after(50,monitor)
 
@@ -1479,13 +1500,21 @@ def escape(event=None):
 def close():
     global idle_ticket
     closing.set()
+    if globals().get("engine") is not None:engine.speech_generation.set()
     idle_ticket+=1
     if recognition_cancel is not None:engine.cancel_transcription(recognition_cancel)
     duck.close()
     hotkey.close()
     end_live()
-    if stream is not None:stream.close()
-    if 'sd' in globals():sd.stop()
+    release_input()
+    if 'sd' in globals():
+        try:sd.stop()
+        except Exception:pass
+    # Only one background request can be in flight. Let its worker finish
+    # logging returned usage, without waiting indefinitely for a provider.
+    if background_worker is not None:
+        background_worker.join(timeout=3)
+        if background_worker.is_alive():spending.mark_unresolved()
     app.destroy()
 def send_key(event):
     if not busy and field.get().strip():submit()
@@ -1577,6 +1606,7 @@ def invalidate_requests(new,keys):
         cloud_generation+=1
         engine.cancel_cloud_transcription()
 
+model_loading=None
 def save_preferences(new,prepared=None):
     keys={k for k in actions.output_commits if prefs.permissions.get(k)!=new.permissions.get(k)}
     def revoke_pending():
@@ -1586,22 +1616,35 @@ def save_preferences(new,prepared=None):
     if output_changes:keys.update(actions.output_pending)
     change_outputs(keys,lambda:apply_preferences(new,prepared),revoke_pending)
 def apply_preferences(new,prepared=None):
-    global prefs,hotkey,mic_hint,latest,scene
+    global prefs,hotkey,mic_hint,latest,scene,model_loading
+    if prepared is not None:
+        ticket,model=prepared
+        if ticket.is_set() or closing.is_set():return
     if prepared is None and new.speech_model!=prefs.speech_model and new.speech_model!=engine.speech_name:
         # Retire requests before starting a potentially slow model load.
         invalidate_requests(new,permission_generation)
         ticket=engine.reserve_speech()
+        if not busy or (model_loading is not None and foreground_cancel is None):
+            model_loading=ticket
+            update('Loading '+new.speech_model+'…',True)
+        def prepare():
+            try:return engine.prepare_speech(new.speech_model,ticket=ticket)
+            except Exception:return None
         def ready(model):
-            if ticket!=engine.speech_generation:return
-            try:save_preferences(new,model)
-            except (OSError,ValueError) as exc:update('Settings not saved · '+str(exc))
-        update('Loading '+new.speech_model+'…',True)
-        worker(lambda:engine.prepare_speech(new.speech_model),ready,
-               'Settings not saved · Model unavailable · Still using '+engine.speech_name)
+            global model_loading
+            if ticket.is_set() or closing.is_set():return
+            if model is not None:
+                try:save_preferences(new,(ticket,model));return
+                except (OSError,ValueError) as exc:message='Settings not saved · '+str(exc)
+            else:message='Settings not saved · Model unavailable · Still using '+engine.speech_name
+            if model_loading is ticket:
+                model_loading=None
+                if foreground_cancel is None:update(message)
+        worker(prepare,ready)
         return
     hotkey=mic_settings.apply(hotkey,new,mic_pressed)
     if prepared is None:engine.reserve_speech()
-    if prepared is not None:engine.select_speech(new.speech_model,prepared)
+    else:engine.select_speech(new.speech_model,model,ticket=ticket)
     if new.background_volume!=prefs.background_volume and speech is not None:
         duck.stop()
         duck.start(new.background_volume,max(0,speech.duration+speech.started-time.perf_counter()))
@@ -1617,7 +1660,8 @@ def apply_preferences(new,prepared=None):
     mic_hint=prefs.hint(hotkey)
     footer.config(text=mic_hint+'  ·  '+('Astra notes' if astra_notes else '/astra')+'  ·  VOICEVOX:ナースロボ＿タイプＴ')
     # A concurrent permission change must not unlock a pending utterance or action.
-    if prepared is not None or not busy:update('Ready  ·  Settings saved')
+    if not busy or (model_loading is not None and foreground_cancel is None):update('Ready  ·  Settings saved')
+    model_loading=None
     if globals().get('pet'):pet.last=None
 app.protocol('WM_DELETE_WINDOW',close)
 update('Loading local speech models…',True)
