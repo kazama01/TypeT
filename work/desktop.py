@@ -505,14 +505,12 @@ panel.bind('<Button-1>',zoom)
 def capture():
     if busy:return
     if shot is not None:preview(None);return
-    stop();update('Preparing screen preview…',True);app.withdraw()
-    def grab():
-        try:
-            im=ImageGrab.grab(all_screens=False).convert('RGB')
-            preview(capture_size(im,prefs.manual_scale))
-        except Exception:update('Screen capture unavailable.')
-        finally:app.deiconify();app.lift();field.focus_set()
-    app.after(320,grab)
+    stop();update('Preparing screen preview…',True)
+    def captured(im):
+        app.lift()
+        preview(im)
+        field.focus_set()
+    action_ui.capture_hidden(globals(),[app],prefs.manual_scale,captured,delay=320)
 
 def save_screen(event=None):
     if not busy and not app.grab_current():

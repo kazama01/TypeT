@@ -8,6 +8,37 @@ ImageGrab.grab=Mock(return_value=Image.new('RGB',(1280,800),'gray'))
 sd.play=Mock()
 try:
     pet.settings();pump()
+    class BadImage:
+        def save(self,file,format):
+            file.write(b'partial PNG')
+            raise OSError('encoding failed')
+    try:actions.save_image(BadImage())
+    except OSError:pass
+    else:raise AssertionError('Incomplete capture was published')
+    directory=base/'Pictures'/'Type T'
+    assert not list(directory.iterdir())
+    with patch.object(Path,'rename',side_effect=PermissionError):
+        try:actions.save_image(Image.new('RGB',(8,8)))
+        except PermissionError:pass
+        else:raise AssertionError('Publication should fail')
+    assert not list(directory.iterdir())
+    for fail in (True,False):
+        beats=[]
+        workers=[]
+        def slow_grab(**kw):
+            workers.append(threading.get_ident())
+            time.sleep(.5)
+            if fail:raise OSError('unavailable')
+            return Image.new('RGB',(320,200),'navy')
+        def tick():
+            if workers:beats.append(app.winfo_ismapped())
+            if busy:app.after(40,tick)
+        with patch.object(ImageGrab,'grab',slow_grab):
+            capture();tick();idle();pump(.1)
+        assert workers and threading.get_ident() not in workers
+        assert beats.count(0)>=4 and app.winfo_viewable()
+        assert (shot is None)==fail
+        if shot is not None:preview(None)
     live=threading.Event()
     live.since=0;live.mode='Intel + OCR';live.visual=live.words=None;live.failed=False
     first=Image.new('RGB',(480,320),(255,0,0))
@@ -82,6 +113,10 @@ try:
     field.insert(0,'draft text')
     save_screen();idle()
     assert field.get()=='draft text' and len(list(base.rglob('*.png')))==1
+    assert len(list(directory.iterdir()))==1
+    with Image.open(next(directory.iterdir())) as png:
+        assert png.format=='PNG'
+        png.verify()
     engine.reply=Mock(return_value=dict(audio=Path('47-0.wav').read_bytes(),ja='はい。',en='Test'))
     submit();idle()
     assert engine.reply.call_args.args[1] and not engine.reply.call_args.args[0]['local_screen']

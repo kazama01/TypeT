@@ -15,6 +15,7 @@ def verify_click_guards():
         user.WindowFromPoint.return_value=1
         user.GetAncestor.return_value=2
         user.GetAsyncKeyState.return_value=0
+        user.GetSystemMetrics.side_effect={76:-1920,77:-300,78:4480,79:1900}.__getitem__
         def position(out):
             out._obj.x,out._obj.y=point
             return True
@@ -32,7 +33,7 @@ def verify_click_guards():
         identity.return_value=ident
         user.GetCursorPos.side_effect=lambda out:True  # clipped to (0,0)
         assert not actions.click(point,target)
-        user.mouse_event.assert_not_called()
+        user.SendInput.assert_not_called()
         user.GetCursorPos.side_effect=position
         for key in (17,16,1,4,5):
             held=set()
@@ -43,10 +44,30 @@ def verify_click_guards():
             identity.reset_mock()
             identity.side_effect=lookup
             assert not actions.click(point,target)
-        user.mouse_event.assert_not_called()
+        user.SendInput.assert_not_called()
         user.GetAsyncKeyState.side_effect=None
         identity.side_effect=None
-        assert actions.click(point,target) and user.mouse_event.call_count==2
+        def drift(key):
+            if identity.call_count==2:user.GetCursorPos.side_effect=lambda out:True
+            return 0
+        identity.reset_mock()
+        user.GetAsyncKeyState.side_effect=drift
+        assert not actions.click(point,target)
+        user.GetAsyncKeyState.side_effect=None
+        user.SendInput.assert_not_called()
+        user.GetCursorPos.side_effect=position
+        user.SendInput.return_value=3
+        assert actions.click(point,target)
+        count,batch,size=user.SendInput.call_args.args
+        assert count==3 and size==(40 if ctypes.sizeof(ctypes.c_void_p)==8 else 28)
+        assert [item.mouse.flags for item in batch]==[0xc001,2,4]
+        assert batch[0].mouse.dx*4480//65536-1920==point[0]
+        assert batch[0].mouse.dy*1900//65536-300==point[1]
+        for rejected in (0,1,2):
+            user.SendInput.reset_mock()
+            user.SendInput.return_value=rejected
+            assert not actions.click(point,target)
+            assert user.SendInput.call_count==(2 if rejected==2 else 1)
 verify_click_guards()
 actions.window_info=Mock(return_value=(1,2,3,'Test window',((1,2),50000,'button','Test')))
 actions.click=Mock(return_value=True)

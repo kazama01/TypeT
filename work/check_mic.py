@@ -59,10 +59,15 @@ try:
         assert ctypes.windll.user32.PostThreadMessageW(provisional.tid,0x312,1,0)
         time.sleep(.1)
         raise PermissionError()
-    with patch.object(mic_settings.Settings,'register',capture_binding),patch.object(mic_settings.os,'replace',fail_save):
-        try:mic_settings.apply(hotkey,replace(prefs,key='F10'),mic_pressed)
-        except PermissionError:pass
-        else:raise AssertionError('Save should fail')
+    def snapshot():
+        return {p.name:p.read_bytes() for p in mic_settings.FILE.parent.iterdir() if p.is_file()}
+    baseline=snapshot()
+    for obj,method in ((mic_settings.os,'replace'),(mic_settings.json,'dump')):
+        with patch.object(mic_settings.Settings,'register',capture_binding),patch.object(obj,method,fail_save):
+            try:mic_settings.apply(hotkey,replace(prefs,key='F10'),mic_pressed)
+            except PermissionError:pass
+            else:raise AssertionError('Save should fail')
+        assert snapshot()==baseline and not provisional.active and original.active
     pump(.2)
     assert not stream and not provisional.active and original.active
     trigger()

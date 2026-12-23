@@ -105,14 +105,19 @@ def apply(old,new,callback):
     binding=old if reuse else new.register(on_press)
     if new.enabled and not binding.active:
         raise ValueError('Shortcut unavailable. Try another combination.')
+    temporary=None
     try:
         FILE.parent.mkdir(parents=True,exist_ok=True)
         with tempfile.NamedTemporaryFile('w',dir=FILE.parent,delete=False) as f:
+            temporary=Path(f.name)
             json.dump(asdict(new),f)
-        os.replace(f.name,FILE)
-    except OSError:
+        os.replace(temporary,FILE)
+        temporary=None
+    except Exception:
         if not reuse:binding.close()
         raise
+    finally:
+        if temporary is not None:temporary.unlink(missing_ok=True)
     if not reuse:
         old.close()
         committed.set()

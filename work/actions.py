@@ -1,7 +1,7 @@
 """Explicit Type T desktop commands. Only parse the current user input."""
 import ctypes as ct
 from ctypes import wintypes as w
-import datetime,json,os,re,subprocess,time,winreg
+import datetime,json,os,re,subprocess,tempfile,time,winreg
 from pathlib import Path
 from child_env import child_env
 
@@ -88,7 +88,16 @@ def save_image(image):
     directory=folder('Pictures')/'Type T'
     directory.mkdir(parents=True,exist_ok=True)
     path=directory/datetime.datetime.now().strftime('Screen %Y-%m-%d %H-%M-%S-%f.png')
-    with path.open('xb') as f:image.save(f,'PNG')
+    temporary=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory,delete=False) as f:
+            temporary=Path(f.name)
+            image.save(f,'PNG')
+        # Windows rename is atomic and refuses to overwrite an existing capture.
+        temporary.rename(path)
+        temporary=None
+    finally:
+        if temporary is not None:temporary.unlink(missing_ok=True)
     return path
 
 def append_note(text):
@@ -182,14 +191,38 @@ def click_input_clear():
     # All mouse buttons, Shift, Ctrl, Alt and both Windows keys.
     return not any(user.GetAsyncKeyState(k)&0x8000 for k in (1,2,4,5,6,16,17,18,91,92))
 
+class MouseInput(ct.Structure):
+    _fields_=[('dx',w.LONG),('dy',w.LONG),('mouseData',w.DWORD),('flags',w.DWORD),
+              ('time',w.DWORD),('extra',ct.c_size_t)]
+
+class Input(ct.Structure):
+    # MOUSEINPUT is the largest member of the Win32 INPUT union.
+    _fields_=[('type',w.DWORD),('mouse',MouseInput)]
+
+user.SendInput.argtypes=[w.UINT,ct.POINTER(Input),ct.c_int]
+user.SendInput.restype=w.UINT
+
+def click_batch(point):
+    # SM_X/Y/CX/CYVIRTUALSCREEN include monitors left of or above the primary.
+    left,top,width,height=(user.GetSystemMetrics(i) for i in (76,77,78,79))
+    x,y=point[0]-left,point[1]-top
+    if not (0<=x<width<=65536 and 0<=y<height<=65536):return None
+    # Aim at the pixel centre in the normalized 16-bit coordinate space.
+    move=MouseInput((2*x+1)*32768//width,(2*y+1)*32768//height,0,0x8000|0x4000|0x0001)
+    return (Input*3)(Input(0,move),Input(0,MouseInput(flags=2)),Input(0,MouseInput(flags=4)))
+
 def click(point,target):
     if not target or window_info(point)!=target:return False
     if not click_input_clear():return False
     if not user.SetCursorPos(*point):return False
     if not cursor_at(point) or window_info(point)!=target or not cursor_at(point):return False
-    if not click_input_clear():return False
-    user.mouse_event(2,0,0,0,0);user.mouse_event(4,0,0,0,0)
-    return True
+    batch=click_batch(point)
+    if batch is None or not click_input_clear() or not cursor_at(point):return False
+    accepted=user.SendInput(len(batch),batch,ct.sizeof(Input))
+    if accepted==2:
+        # A partial batch may have left the button down. Release only, never retry.
+        user.SendInput(1,ct.byref(batch[2]),ct.sizeof(Input))
+    return accepted==len(batch)
 
 def notepad_target():
     # Only an already focused Notepad editor. No terminal or general keystrokes.

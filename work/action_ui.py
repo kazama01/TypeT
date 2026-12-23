@@ -6,6 +6,28 @@ from PIL import ImageGrab
 import actions
 from local_vision import capture_size
 
+def capture_hidden(g,windows,scale,ready,delay=250):
+    """Hide and restore windows on Tk. Only the worker touches screenshot pixels."""
+    visible=[w for w in windows if w.winfo_ismapped()]
+    def grab():
+        try:
+            image=ImageGrab.grab(all_screens=False).convert('RGB')
+            return image if scale is None else capture_size(image,scale)
+        except Exception:
+            return None
+    def complete(image):
+        for window in reversed(visible):
+            if window.winfo_exists():window.deiconify()
+        if image is None:
+            g['update']('Screen capture unavailable.')
+            return
+        ready(image)
+    def start():
+        try:g['worker'](grab,complete)
+        except RuntimeError:complete(None)
+    for window in visible:window.withdraw()
+    g['app'].after(delay,start)
+
 def _uia_call(fn,*args):
     # Both UI Automation lookups run on fresh worker threads, never on Tk.
     comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
@@ -101,22 +123,14 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
             save_png(g['shot']);return
         update('Capturing the primary screen…',True)
         windows=[pet.chat,pet.pet] if floating else [root]
-        visible=[w for w in windows if w.winfo_ismapped()]
-        for w in visible:w.withdraw()
-        def grab():
-            try:
-                im=ImageGrab.grab(all_screens=False).convert('RGB')
-                if kind=='look':im=capture_size(im,g['prefs'].manual_scale)
-            except Exception:update('Screen capture unavailable.');return
-            finally:
-                for w in reversed(visible):w.deiconify()
+        def captured(im):
             if kind=='save':
                 save_png(im)
             else:
                 update('Screen ready')
                 g['submit'](direct_image=im,screen_question=arg or 'What do you see on my screen?',
                             on_screen_success=clear_submitted)
-        root.after(250,grab)
+        capture_hidden(g,windows,g['prefs'].manual_scale if kind=='look' else None,captured)
     elif kind=='handoff':
         update('Opening Skydive…',True)
         def prepared(_):
