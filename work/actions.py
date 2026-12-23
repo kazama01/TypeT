@@ -40,8 +40,15 @@ def screen_opt_out(message):
     location=rf'(?:on {device}|local(?: (?:vision|processing|ocr|model))?)'
     limit=r'(?:only|solely|exclusively|strictly|just)'
     if re.search(rf'\b(?:{limit} {location}|{location} {limit}|{location} (?:and )?nowhere else|'
-                 rf'(?:keep|stays?|remains?) (?:\w+ ){{0,4}}on {device}|'
+                 rf'(?:keep|stays?|remains?) (?:\w+ ){{0,4}}(?:on|inside|within) {device}|'
                  rf'{limit} (?:process|analyze|analyse|run|use|read) (?:\w+ ){{0,4}}on {device})\b',words):
+        return True
+    # Withholding consent does not require an imperative or a named service.
+    # Leave ordinary observations ("I don't understand this error") alone.
+    if re.search(r'\b(?:i|we) (?:\w+ ){0,3}(?:not|never) (?:\w+ ){0,2}'
+                 r'(?:(?:want|wish) (?:the |my |our |any )?(?:this|that|it|anything|image|screen|data|information|pictures?)|'
+                 r'consent|authorize|authorise|allow|permit|approve|'
+                 r'give (?:you )?(?:permission|consent))\b',words):
         return True
     # An explicit prohibition takes priority even if the user names an
     # unfamiliar destination or uses an unexpected verb for sharing.
@@ -53,9 +60,15 @@ def screen_opt_out(message):
     # Check both orders, including "no uploads" and "it must not be sent".
     refusal=re.search(r'\b(?:off|out of|away from|nowhere|no|not|never|nothing|dont|don t|without|avoid|skip|stop|disable|'
                       r'refuse|refrain|cannot|cant|mustnt|shouldnt|wont|forbid|prohibit)\b',words)
-    return bool(refusal and re.search(
+    # Crossing the device boundary can be described without "upload" or
+    # "share", e.g. "nothing goes beyond this PC" or "not off my laptop".
+    if (re.search(rf'\b(?:outside(?: of)?|beyond|off(?: of)?|out of|away from) {device}\b',words)
+            and re.search(r'\b(?:no|not|never|nothing|without|avoid|stop|prevent|keep|forbid|prohibit)\b',words)):
+        return True
+    if not refusal:return False
+    return bool(re.search(
         r'\b(?:send(?:ing)?|sent|uploads?|uploading|uploaded|shar(?:e|ed|ing)|transmit(?:ting|ted)?|'
-        r'forward(?:ing|ed)?|post(?:ing|ed)?|publish(?:ing|ed)?|leave|leaving|cloud|on ?line|'
+        r'forward(?:ing|ed)?|post(?:ing|ed)?|publish(?:ing|ed)?|leaves?|leaving|cloud|on ?line|'
         r'web|websites?|www|internet|net|public(?:ly)?|third part(?:y|ies)|(?:chat ?)?gpt|open ?ai|api|'
         r'social media|data centers?|networks?|platforms?|storage|servers?|the wire|'
         r'captur(?:e|ing)|screenshots?|external|remote)\b',words))

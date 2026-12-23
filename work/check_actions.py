@@ -640,6 +640,15 @@ time.sleep(30)"""
     with patch.object(action_ui,'capture_hidden') as capture,patch.object(engine,'reply') as cloud, \
          patch.object(messagebox,'askyesno',return_value=True) as prompt:
         for request in ("Look at my screen and don't send it to GPT",
+                        "Look at my screen and I don't want the image to go outside my computer",
+                        "Look at my screen and I don’t consent to that image going anywhere",
+                        "Read my screen and we do not give you permission to pass it along",
+                        'Check my screen and ensure nothing goes beyond this PC',
+                        'Read my screen and keep my information from going outside my PC',
+                        'Check my screen and make sure the preview stays inside this device',
+                        'Read the screen and make sure no data leaves my machine',
+                        'Analyze my screen and make sure the image does not go outside of my laptop',
+                        'Please read my desktop. I do not authorize this image to go anywhere else.',
                         "Look at my screen and make sure it isn't uploaded",
                         "Look at my screen and make sure it isn’t uploaded",
                         'Check my screen and ensure the images aren’t shared.',
@@ -670,8 +679,11 @@ time.sleep(30)"""
             assert field.get()==request
         # A model-requested capture must obey the same restriction.
         action_ui.dispatch(globals(),('look','Read this window. Do not send anything.'))
+        action_ui.dispatch(globals(),('look',"I don't want the image to go outside my computer"))
         preview(fake)
         for request in ('Keep it on this device. No uploads.', 'Describe it off‑line.',
+                        'I do not want this going anywhere else.',
+                        'Make sure the image doesn’t go off my computer.',
                         'Keep it off the web.',
                         'Do not put this on the web.',
                         'Process this only on my machine.'):
@@ -686,6 +698,9 @@ time.sleep(30)"""
     assert not actions.screen_opt_out('Explain the error on my computer')
     assert not actions.screen_opt_out('Read only the highlighted line')
     assert not actions.screen_opt_out("I don't understand the error on my screen")
+    assert not actions.screen_opt_out("I don't recognize the icon outside the window")
+    assert not actions.screen_opt_out("Explain how to turn off my computer")
+    assert not actions.screen_opt_out("I don't want the app to crash")
     assert not actions.screen_opt_out('Explain this web page')
     for command in ('Type in Notepad','Add a note'):
         for suffix,value in [(' ::1','::1'),(' :coffee:',':coffee:'),(', ,item',',item'),
