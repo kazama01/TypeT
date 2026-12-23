@@ -171,6 +171,10 @@ def recognize(buf,prefs,cloud_allowed=None,token=None):
     try:
         if token.is_set():return None
         result=_recognize(buf,prefs,cloud_allowed,token)
+    except Exception:
+        # A native decoder can fail while unwinding a cancelled recording.
+        if token.is_set():return None
+        raise
     finally:
         with _cloud_lock:_recordings.discard(token)
     return None if token.is_set() else result

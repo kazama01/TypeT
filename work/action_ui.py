@@ -127,7 +127,8 @@ def _dispatch_click(g,ask,finish):
     # different control covering the same coordinates.
     native=actions.native_window(point)
     epoch=generation(g,('click',))
-    update=g['update']
+    def update(message):
+        if g['chat_epoch']==epoch[0]:g['update'](message)
     if not native:
         update('Could not verify the window under the pointer. Click cancelled.');return
     def valid(confirmed):
@@ -164,6 +165,9 @@ def _dispatch_click(g,ask,finish):
                 outcome=completed
             try:root.after_cancel(timer)
             except tk.TclError:pass  # pending is already false if the timer fires later.
+            # Retire the request even after a chat switch, but never deliver
+            # an old result or timeout into the replacement conversation.
+            if g['chat_epoch']!=epoch[0]:return
             # Tk can drain either callback first after a slow frame. Honor an
             # on-time click confirmation but never act on a stale inspection.
             if outcome is None or outcome[0]>=deadline or (operation=='inspect' and time.monotonic()>=deadline):

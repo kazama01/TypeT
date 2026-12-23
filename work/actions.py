@@ -44,13 +44,14 @@ def screen_opt_out(message):
     if re.search(r'\b(?:dont|don t|not|never|avoid|without) (?:ever )?(?:look|see|read|access|record|view)\b',words):
         return True
     # Check both orders, including "no uploads" and "it must not be sent".
-    refusal=re.search(r'\b(?:no|not|never|nothing|dont|don t|without|avoid|skip|stop|disable|'
+    refusal=re.search(r'\b(?:off|out of|away from|nowhere|no|not|never|nothing|dont|don t|without|avoid|skip|stop|disable|'
                       r'refuse|refrain|cannot|cant|mustnt|shouldnt|wont|forbid|prohibit)\b',words)
     return bool(refusal and re.search(
         r'\b(?:send(?:ing)?|sent|uploads?|uploading|uploaded|shar(?:e|ed|ing)|transmit(?:ting|ted)?|'
         r'forward(?:ing|ed)?|post(?:ing|ed)?|publish(?:ing|ed)?|leave|leaving|cloud|on ?line|'
         r'web|websites?|www|internet|net|public(?:ly)?|third part(?:y|ies)|(?:chat ?)?gpt|open ?ai|api|'
-        r'captur(?:e|ing)|screenshots?|external|servers?|network|remote)\b',words))
+        r'social media|data centers?|networks?|platforms?|storage|servers?|the wire|'
+        r'captur(?:e|ing)|screenshots?|external|remote)\b',words))
 
 RULES=[
  ('handoff',r'(?:ask|tell) sky ?dive to (.{1,900})'),

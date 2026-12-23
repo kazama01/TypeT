@@ -176,6 +176,30 @@ def test_recording_cancel():
         submit.assert_not_called()
     save_preferences(replace(prefs,auto_send=False))
 
+def test_decoder_failure():
+    import io
+    from concurrent.futures import ThreadPoolExecutor
+    local=replace(prefs,cloud_voice=False)
+    for cancel in (True,False):
+        token=threading.Event()
+        started=threading.Event()
+        release=threading.Event()
+        failure=RuntimeError('decoder failed')
+        def decode(*args,**kwargs):
+            started.set()
+            assert release.wait(3)
+            raise failure
+        with patch.object(engine,'whisper') as model,ThreadPoolExecutor(max_workers=1) as pool:
+            model.transcribe.side_effect=decode
+            result=pool.submit(engine.recognize,io.BytesIO(b'test'),local,token=token)
+            try:
+                assert started.wait(2) and token in engine._recordings
+                if cancel:engine.cancel_transcription(token)
+            finally:release.set()
+            if cancel:assert result.result(2) is None
+            else:assert result.exception(2) is failure
+            assert token not in engine._recordings
+
 def test_voice_executor_deadline():
     import asyncio
     from contextlib import asynccontextmanager
@@ -445,6 +469,7 @@ try:
     test_voice_transport()
     test_voice_cancel_in_transport()
     test_recording_cancel()
+    test_decoder_failure()
     test_voice_executor_deadline()
     test_voice_accounting(False)
     test_voice_accounting(True)

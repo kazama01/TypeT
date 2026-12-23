@@ -290,7 +290,7 @@ try:
         assert 'outcome unknown' in status['text']
         uncertain.assert_called_once()
     # Tk may handle the timer or the queued response first after a stall.
-    for timer_first in (False,True,'revoke'):
+    for timer_first in (False,True,'revoke','switch'):
         clock=Mock()
         clock.monotonic.return_value=0
         fake_root=Mock()
@@ -326,6 +326,24 @@ try:
                 assert 'cancelled' in reports.call_args.args[0]
                 continue
             assert signals==[True]
+            if timer_first=='switch':
+                # Invocation succeeded, but its queued callback no longer
+                # owns the status, route label or control state.
+                ctx['chat_epoch']+=1
+                route_info.set('Replacement route')
+                update('Replacement busy',True)
+                try:
+                    completed(arg)
+                    watchdog(*timer_args)
+                    sent_once.assert_not_called()
+                    reports.assert_not_called()
+                    assert status['text']=='Replacement busy' and route_info.get()=='Replacement route'
+                    assert busy and str(field['state'])=='disabled'
+                    provider.assert_called_once()
+                finally:
+                    route_info.set('')
+                    update('Ready')
+                continue
             clock.monotonic.return_value=2
             if timer_first:watchdog(*timer_args)
             completed(arg)
@@ -387,12 +405,19 @@ print('true',flush=True)"""
             while not granted.exists() and time.monotonic()<deadline:pump(.04)
             assert granted.exists() and busy
             if revoke=='permission':change_mode('click','Blocked')
-            else:chat_epoch+=1
+            else:
+                chat_epoch+=1
+                update('Replacement chat')
             try:
                 assert children[0].wait(timeout=1) is not None
             finally:release.touch()
-            idle()
-            assert 'outcome unknown' in status['text'] and not invoked.exists()
+            if revoke=='chat':
+                pump(.3)
+                assert status['text']=='Replacement chat' and not action_ui._uia_slot.locked()
+            else:
+                idle()
+                assert 'outcome unknown' in status['text']
+            assert not invoked.exists()
         prefs=original
     def slow_launch(key,allowed):
         assert threading.current_thread()!=threading.main_thread()
@@ -615,6 +640,10 @@ time.sleep(30)"""
     with patch.object(action_ui,'capture_hidden') as capture,patch.object(engine,'reply') as cloud, \
          patch.object(messagebox,'askyesno',return_value=True) as prompt:
         for request in ("Look at my screen and don't send it to GPT",
+                        'Look at my screen and keep it off the internet',
+                        'Read my screen and keep it OFF the network!',
+                        'Check my screen and leave it out of the cloud',
+                        'Read my screen and keep this away from social media',
                         "Look at my screen and don't put it on the web",
                         "Read my screen and don’t put it anywhere else",
                         'Check my screen and describe it without posting it anywhere',
@@ -640,6 +669,7 @@ time.sleep(30)"""
         action_ui.dispatch(globals(),('look','Read this window. Do not send anything.'))
         preview(fake)
         for request in ('Keep it on this device. No uploads.', 'Describe it off‑line.',
+                        'Keep it off the web.',
                         'Do not put this on the web.',
                         'Process this only on my machine.'):
             run(request)
