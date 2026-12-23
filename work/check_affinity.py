@@ -63,12 +63,17 @@ try:
             if started.is_set():break
             pump(.1)
         assert started.is_set()
+        token=live
         toggle_live()
-        assert not live and flag(app)==0
+        assert not live and flag(app)==0 and stopping is token
+        assert latest is None and scene is None and not token.visual and not token.words
+        assert str(livebtn['state'])=='disabled' and 'Stopping' in livebtn['text']
         toggle_live()
         pump(.2)
-        assert interrupted.is_set() and len(servers)==1
+        assert interrupted.is_set() and len(servers)==1 and live is None
         pump(.6)
+        assert reaped.is_set() and stopping is None and str(livebtn['state'])=='normal'
+        toggle_live();pump(.18)
         assert len(servers)==2 and servers[1][1]
         if live:toggle_live()
         pump(.8)

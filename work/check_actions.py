@@ -34,6 +34,18 @@ def verify_click_guards():
         assert not actions.click(point,target)
         user.mouse_event.assert_not_called()
         user.GetCursorPos.side_effect=position
+        for key in (17,16,1,4,5):
+            held=set()
+            user.GetAsyncKeyState.side_effect=lambda k:0x8000 if k in held else 0
+            def lookup(point):
+                if identity.call_count==2:held.add(key)
+                return ident
+            identity.reset_mock()
+            identity.side_effect=lookup
+            assert not actions.click(point,target)
+        user.mouse_event.assert_not_called()
+        user.GetAsyncKeyState.side_effect=None
+        identity.side_effect=None
         assert actions.click(point,target) and user.mouse_event.call_count==2
 verify_click_guards()
 actions.window_info=Mock(return_value=(1,2,3,'Test window',((1,2),50000,'button','Test')))
@@ -121,6 +133,24 @@ try:
         assert 'Could not save note' in status['text'] and field.get()=='Add a note retry later'
         assert all(str(widget['state'])=='normal' for widget in (field,send,mic,clear))
     run('Find files named Notes');pump(.35);assert app.grab_current();app.grab_current().destroy()
+    for switch in (pet.hide_chat,pet.settings):
+        gate=threading.Event()
+        def delayed(arg):
+            gate.wait(2)
+            return [],False
+        with patch.object(actions,'search',delayed):
+            pet.show();pump()
+            run('Find files named Notes')
+            assert busy
+            switch();pump()
+            gate.set();idle();pump()
+            result=app.grab_current()
+            if pet.active:
+                assert not result and field.get()=='Find files named Notes'
+            else:
+                assert result and result.winfo_viewable() and result.master is app
+                result.destroy()
+    pet.show();pump()
     run('Type in Notepad hello');escape();assert not actions.insert.called
     run('Look at my screen and open Rider');pump(.55);idle()
     assert sent==[('open Rider',(120,80))] and actions.launch.call_count==1

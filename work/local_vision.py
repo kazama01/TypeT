@@ -1,6 +1,7 @@
 """GPU-only local screen descriptions. The server lives only during Live Screen."""
 from child_env import child_env
-import base64,io,json,re,secrets,socket,subprocess,threading,time,urllib.request
+import base64,http.client,io,json,re,secrets,socket,subprocess,threading,time
+import psutil
 from pathlib import Path
 from PIL import Image
 from typing import NamedTuple
@@ -28,7 +29,7 @@ def quarter(image):
 class FrameMark(NamedTuple):
     task:tuple
     tiles:tuple
-    delta:frozenset
+    coarse:dict
     moving:frozenset
     last_change:float
 
@@ -44,23 +45,28 @@ def fingerprint(im,foreground=None,previous=None):
     rows,cols=pixels.shape[0]//size,pixels.shape[1]//size
     blocks=pixels.reshape(rows,size,cols,size,3).transpose(0,2,1,3,4).reshape(rows*cols,-1)
     tiles=tuple(map(crc32,blocks))
-    delta=moving=frozenset()
+    moving=frozenset()
+    coarse={}
     now=time.monotonic()
     if previous and previous.task==task:
         if previous.tiles==tiles and now-previous.last_change<=2:
             return previous
         delta=frozenset(i for i,(a,b) in enumerate(zip(previous.tiles,tiles)) if a!=b)
-        # Ignore only localized, repeated motion. A single text edit still invalidates.
+        # Repeated edits in one tile are not evidence of animation. Allow only
+        # small color fluctuations with the same spatial pattern at 5 bits/channel.
         limit=max(1,len(tiles)//50)
-        if now-previous.last_change<=2 and len(delta)<=limit and len(previous.delta)<=limit:
-            moving=delta & previous.delta
-    return FrameMark(task,tiles,delta,moving,now)
+        if len(delta)<=limit:
+            coarse={i:crc32(blocks[i]>>3) for i in delta}
+            if now-previous.last_change<=2:
+                moving=frozenset(i for i in delta if previous.coarse.get(i)==coarse[i])
+    return FrameMark(task,tiles,coarse,moving,now)
 
 def changed(a,b):
     if a is None or b is None or a.task!=b.task:return True
     if a.tiles==b.tiles:return False
     if not b.moving:return True
-    return any(x!=y and i not in b.moving for i,(x,y) in enumerate(zip(a.tiles,b.tiles)))
+    return any(x!=y and (i not in b.moving or a.coarse.get(i)!=b.coarse[i])
+               for i,(x,y) in enumerate(zip(a.tiles,b.tiles)))
 
 def probe_devices(stop,options):
     if stop.is_set():return None
@@ -87,11 +93,29 @@ class Viewer:
         self.stop=stop
         self.proc=None
         self.key=secrets.token_hex(20)
-        self.http=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     def call(self,path,data=None,timeout=2):
-        req=urllib.request.Request(self.url+path,data=None if data is None else json.dumps(data).encode(),
-                headers={'Content-Type':'application/json','Authorization':'Bearer '+self.key})
-        with self.http.open(req,timeout=timeout) as r:return json.load(r)
+        proc=self.proc
+        if self.stop.is_set() or proc is None or proc.poll() is not None:
+            raise RuntimeError('Local vision server unavailable')
+        body=None if data is None else json.dumps(data).encode()
+        conn=http.client.HTTPConnection('127.0.0.1',self.port,timeout=timeout)
+        # Check the server side of this exact connection before sending even
+        # the health request. Never follow redirects or reconnect on a new socket.
+        conn.auto_open=False
+        try:
+            conn.connect()
+            local,peer=conn.sock.getsockname(),conn.sock.getpeername()
+            connections=psutil.Process(proc.pid).net_connections(kind='tcp4')
+            owned=any(c.status==psutil.CONN_ESTABLISHED and c.laddr==peer and c.raddr==local
+                      for c in connections)
+            if not owned or self.stop.is_set() or proc.poll() is not None:
+                raise RuntimeError('Cannot verify local vision server')
+            conn.request('GET' if body is None else 'POST',path,body=body,
+                         headers={'Content-Type':'application/json','Authorization':'Bearer '+self.key})
+            with conn.getresponse() as response:
+                if response.status!=200:raise OSError('Vision server not ready')
+                return json.load(response)
+        finally:conn.close()
     def start(self,log=subprocess.DEVNULL):
         if not all(x.is_file() for x in (EXE,MODEL,PROJ)):raise FileNotFoundError()
         options=dict(env=child_env(),cwd=str(BASE),creationflags=subprocess.CREATE_NO_WINDOW,stdin=subprocess.DEVNULL)
@@ -111,7 +135,7 @@ class Viewer:
                 else ['-b','256','-ub','128','-ctk','q8_0','-ctv','q8_0','-fa','on'])
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
-        self.url=f'http://127.0.0.1:{port}'
+        self.port=port
         if self.stop.is_set():return
         self.proc=subprocess.Popen([str(EXE),'-m',MODEL.name,'--mmproj',PROJ.name,'--device',device,
             '--mmproj-device',device,'-ngl','all','--parallel','1','-c','1664',*tuning,'-t','4','-tb','6',

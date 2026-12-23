@@ -119,6 +119,7 @@ liveinfo.config(wraplength=235,justify='left')
 liveinfo.pack(side='left',padx=8)
 mini=tk.Label(panel,bd=0,highlightthickness=2,highlightbackground=clay)
 live=None
+stopping=None
 latest=None
 scene=None
 styles=row(pady=5)
@@ -180,9 +181,10 @@ def update(text,locked=False):
     if not locked:field.focus_set()
 def sync_live():
     on=live is not None
-    litebtn.config(state="disabled" if on or busy else "normal")
-    livebtn.config(state='normal' if on or not busy else 'disabled',
-                   text='■ Stop vision' if on else 'Local vision',
+    pending=stopping is not None
+    litebtn.config(state="disabled" if on or busy or pending else "normal")
+    livebtn.config(state='normal' if on or (not busy and not pending) else 'disabled',
+                   text='Stopping…' if pending else ('■ Stop vision' if on else 'Local vision'),
                    bg='#ac2638' if on else soft,fg='white' if on else ink)
     screen.config(state='disabled' if busy else 'normal')
     send.config(text='Send + screen' if shot is not None else 'Send + context' if on else 'Send')
@@ -196,15 +198,25 @@ def affinity(flag,window=None):
     return user.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd),flag)
 
 def end_live(reason=None):
-    global live,latest,scene
+    global live,latest,scene,stopping
     if live is None:return
-    live.set();live=None;latest=None;scene=None
+    token=live
+    token.set();live=None;latest=None;scene=None
+    token.visual=token.words=None
+    if getattr(token,'gpu_pending',False):stopping=token
     mini.place_forget();mini.config(image='');mini.photo=None
     affinity(0)
     companion=globals().get('pet')
     if companion:companion.protect()
     liveinfo.config(text=reason or hint,fg=ink,cursor='')
     sync_live()
+
+def gpu_stopped(token):
+    global stopping
+    token.gpu_pending=False
+    if stopping is token:
+        stopping=None
+        sync_live()
 
 SCENE_TTL=12
 def refresh_scene(token):
@@ -338,18 +350,21 @@ def observe(token,kind):
         events.put((report_vision,(token,None,None,msg,kind,None)))
     finally:
         if viewer:viewer.close()
-        if not text_only:gpu_session.release()
+        if not text_only:
+            gpu_session.release()
+            events.put((gpu_stopped,token))
 
 def toggle_live():
     global live
     if live is not None:end_live();return
-    if busy:return
+    if busy or stopping is not None:return
     if shot is not None:preview(None)
     if not affinity(0x11):
         liveinfo.config(text='Could not exclude Type T from capture.');return
     live=threading.Event()
     live.since=time.monotonic()
     live.mode=vision_mode.get();live.visual=None;live.words=None;live.failed=False
+    live.gpu_pending=live.mode!='Text only'
     liveinfo.config(text=('Starting '+live.mode+'…')+'\nText shared with GPT on send',fg=clay)
     sync_live()
     threading.Thread(target=watch,args=(live,),daemon=True).start()

@@ -35,6 +35,20 @@ try:
     edited=second.copy();edited.putpixel((12,40),(0,0,0))
     received((live,edited,start+2))
     assert scene is None
+    # Rapid edits in the same tile must not count as incidental motion.
+    from PIL import ImageDraw
+    letters=[]
+    for char in 'ABC':
+        frame=Image.new('RGB',(480,320),'black')
+        ImageDraw.Draw(frame).text((3,3),char,fill='white')
+        mark=fingerprint(frame,previous=letters[-1] if letters else None)
+        letters.append(mark)
+    assert changed(letters[0],letters[2]) and changed(letters[1],letters[2])
+    live.words=('stale A',letters[0],time.monotonic())
+    received((live,frame,time.monotonic(),letters[2]))
+    assert scene is None
+    live.words=None
+    received((live,edited,time.monotonic()))
     # Each OCR observation finishes one frame late while a clock keeps changing.
     base_time=time.monotonic()-1
     clock=edited.copy()

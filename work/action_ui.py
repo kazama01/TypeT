@@ -113,8 +113,12 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         update('Searching local filenames…',True)
         def results(pair):
             paths,partial=pair
-            finish(f'{len(paths)} file matches'+(' · Partial results' if partial else ''))
-            win=tk.Toplevel(owner);win.transient(owner);win.title('Type T · Local file matches')
+            # The user can switch views or hide the pet while the search runs.
+            current=g.get('pet')
+            parent=current.chat if current and current.active else root
+            if not parent.winfo_viewable() or root.grab_current():
+                update('Search finished · Reopen the chat and retry to see results.');return
+            win=tk.Toplevel(parent);win.transient(parent);win.title('Type T · Local file matches')
             win.configure(bg=g['bg'],padx=12,pady=12)
             g['label'](win,'Results for “'+arg+'”'+(' · Search limit reached' if partial else ''),11).pack(anchor='w')
             box=tk.Text(win,width=80,height=14,wrap='word',font=('Segoe UI',10),padx=8,pady=8)
@@ -123,6 +127,15 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
             box.insert('end','\n\n'.join(map(str,paths)) or 'No matching filenames.')
             box.config(state='disabled')
             win.bind('<Escape>',lambda e:win.destroy())
+            def release_hidden(event):
+                if event.widget is win and win.grab_current() is win:
+                    win.grab_release()
+                    win.after_idle(win.destroy)
+            win.bind('<Unmap>',release_hidden)
+            win.update_idletasks()
+            if not parent.winfo_viewable() or not win.winfo_viewable() or root.grab_current():
+                win.destroy();update('Search results hidden · Retry when the chat is visible.');return
+            finish(f'{len(paths)} file matches'+(' · Partial results' if partial else ''))
             win.grab_set();win.focus_force()
         g['worker'](lambda:actions.search(arg),results,'Search unavailable.',cue='work')
     elif kind=='note':

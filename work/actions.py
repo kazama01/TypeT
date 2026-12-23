@@ -178,11 +178,16 @@ def cursor_at(point):
     actual=w.POINT()
     return bool(user.GetCursorPos(ct.byref(actual))) and (actual.x,actual.y)==point
 
+def click_input_clear():
+    # All mouse buttons, Shift, Ctrl, Alt and both Windows keys.
+    return not any(user.GetAsyncKeyState(k)&0x8000 for k in (1,2,4,5,6,16,17,18,91,92))
+
 def click(point,target):
     if not target or window_info(point)!=target:return False
-    if any(user.GetAsyncKeyState(k)&0x8000 for k in (1,2,16,17,18,91,92)):return False
+    if not click_input_clear():return False
     if not user.SetCursorPos(*point):return False
     if not cursor_at(point) or window_info(point)!=target or not cursor_at(point):return False
+    if not click_input_clear():return False
     user.mouse_event(2,0,0,0,0);user.mouse_event(4,0,0,0,0)
     return True
 

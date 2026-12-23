@@ -228,10 +228,10 @@ class Pet:
         self.opened=True;self.g['record']();self.refresh()
     def refresh(self):
         g=self.g
-        state=tuple(g[k]['text'] for k in ('en','ja','status','mic','replay'))+(g['busy'],g['live'] is not None,g['audio'] is not None,g['route_info'].get())
+        state=tuple(g[k]['text'] for k in ('en','ja','status','mic','replay'))+(g['busy'],g['live'] is not None,g['audio'] is not None,g['route_info'].get(),g.get('stopping') is not None)
         if state==self.last:return
         was=self.last;self.last=state
-        en,ja,msg,mic,play,busy,live,has_audio,route=state
+        en,ja,msg,mic,play,busy,live,has_audio,route,stopping=state
         if route:self.route.pack(before=self.cost,anchor='w',fill='x')
         else:self.route.pack_forget()
         self.en.config(text=en);self.ja.config(text=ja)
@@ -241,6 +241,7 @@ class Pet:
             self.badge.place(relx=.5,rely=1,anchor='s')
             if not busy and g['status']['text'].startswith(('Ready','Resumed')):msg='Vision on  ·  Screen text included  ·  Esc to stop'
         else:self.badge.place_forget()
+        if stopping and not busy:msg='Stopping local vision…'
         if g.get('last_recognizer') and msg.startswith('Ctrl+'):
             msg=g['last_recognizer']+' · '+msg
         self.note.config(text=msg,cursor='hand2' if msg.startswith('Did you mean VSR') else '')

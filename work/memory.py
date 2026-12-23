@@ -24,6 +24,12 @@ class Memory:
                 END;
             """)
             db.execute('BEGIN IMMEDIATE')
+            self.secure_fts=sqlite3.sqlite_version_info>=(3,42,0)
+            if self.secure_fts and not db.execute(
+                    "SELECT 1 FROM terms_config WHERE k='secure-delete' AND v=1").fetchone():
+                db.execute("INSERT INTO terms(terms,rank) VALUES('secure-delete',1)")
+                # Remove segments left behind by deletions in earlier app versions.
+                db.execute("INSERT INTO terms(terms) VALUES('rebuild')")
             active=db.execute('SELECT active FROM state WHERE id=1').fetchone()
             self.chat=active[0] if active else self._new(db)
 
@@ -58,6 +64,8 @@ class Memory:
     def delete(self,ident):
         with self.connection() as db:
             db.execute('DELETE FROM chats WHERE id=?',(ident,))
+            if not self.secure_fts:
+                db.execute("INSERT INTO terms(terms) VALUES('rebuild')")
             if db.execute('SELECT active FROM state').fetchone()[0]==ident:
                 self._new(db)
             active=db.execute('SELECT active FROM state').fetchone()[0]

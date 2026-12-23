@@ -11,6 +11,8 @@
 !/work/child_env.py
 !/work/check_child_env.py
 !/work/check_delivery.py
+!/work/check_memory_delete.py
+!/work/check_vision_transport.py
 !/work/acknowledgments.py
 !/work/action_ui.py
 !/work/actions.py
