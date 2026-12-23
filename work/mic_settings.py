@@ -1,4 +1,4 @@
-"""Type T microphone and capture preferences. Apply only after the new binding succeeds."""
+"""Type T microphone and capture preferences. Reject unavailable replacement shortcuts."""
 import json,os,string,tempfile,threading
 from pathlib import Path
 from dataclasses import dataclass,asdict,field
@@ -35,9 +35,10 @@ class Settings:
     idle_min:int=5
     idle_max:int=12
     cloud_voice:bool=False
+    cloud_vocabulary:bool=False
 
     def __post_init__(self):
-        if type(self.cloud_voice)!=bool:raise ValueError()
+        if type(self.cloud_voice)!=bool or type(self.cloud_vocabulary)!=bool:raise ValueError()
         if self.idle_mode not in ('Luna API','Local only','Off'):raise ValueError()
         if type(self.idle_min)!=int or type(self.idle_max)!=int or not 1<=self.idle_min<self.idle_max<=180:raise ValueError()
         if self.web_mode not in web_lookup.MODES:raise ValueError()
@@ -103,7 +104,8 @@ def apply(old,new,callback):
     def on_press():
         if committed.is_set() and binding.active:callback()
     binding=old if reuse else new.register(on_press)
-    if new.enabled and not binding.active:
+    # Retry an occupied startup shortcut, but let unrelated preferences save.
+    if new.enabled and not binding.active and combo!=old.combo:
         raise ValueError('Shortcut unavailable. Try another combination.')
     temporary=None
     try:
@@ -170,9 +172,14 @@ def dialog(g):
     label(line(2),'Attached previews always wait for review.')
     ttk.Separator(page).pack(fill='x',pady=(12,2))
     label(line(),'Speech recognition',True)
-    cloud_voice=tk.BooleanVar(win)
+    cloud_voice=tk.BooleanVar(win);cloud_vocabulary=tk.BooleanVar(win)
     check(line(),'GPT-Transcribe · $0.0045/min',cloud_voice)
-    label(line(1),'Sends voice clips to OpenAI. Local fallback below.').config(wraplength=345,justify='left')
+    label(line(1),'Sends voice clips to OpenAI. Local fallback below.').config(wraplength=365,justify='left')
+    share=check(line(0),'Also send all vocabulary hints to OpenAI',cloud_vocabulary)
+    def sync_cloud(*_):
+        share.config(state='normal' if cloud_voice.get() else 'disabled')
+        if not cloud_voice.get():cloud_vocabulary.set(False)
+    cloud_voice.trace_add('write',sync_cloud)
     speech_model=tk.StringVar(win);vocabulary=tk.StringVar(win);review=tk.BooleanVar(win)
     options=line()
     for value,title in [('small.en','Small.en · Accuracy'),('base.en','Base.en · Speed')]:
@@ -254,7 +261,7 @@ def dialog(g):
         error.config(text='')
     enabled.trace_add('write',sync);auto.trace_add('write',sync)
     def populate(s):
-        cloud_voice.set(s.cloud_voice)
+        cloud_vocabulary.set(s.cloud_vocabulary);cloud_voice.set(s.cloud_voice)
         idle_mode.set(s.idle_mode);minimum.set(s.idle_min);maximum_idle.set(s.idle_max)
         web_mode.set(s.web_mode)
         background_volume.set(s.background_volume)
@@ -285,7 +292,7 @@ def dialog(g):
                      next(k for k,v in sizes.items() if v==live.get()),
                      next(k for k,v in shot_sizes.items() if v==manual.get()),enlarge.get(),
                      {k:v.get() for k,v in permissions.items()},speech_model.get(),vocabulary.get().strip(),review.get(),background_volume.get(),web_mode.get(),
-                     idle_mode.get(),low,high,cloud_voice.get())
+                     idle_mode.get(),low,high,cloud_voice.get(),cloud_vocabulary.get())
         try:g['save_preferences'](new)
         except ValueError as e:error.config(text=str(e));return
         except OSError:error.config(text='Could not save settings. Check local storage.');return

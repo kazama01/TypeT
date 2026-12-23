@@ -252,7 +252,8 @@ class Pet:
         self.position()
         if live and (not was or not was[6]):self.protect()
         if was and was[0]!=en and busy:self.opened=True;self.show_chat()
-        if was and was[5] and not busy and self.opened and self.chat.winfo_ismapped():self.entry.focus_set()
+        if was and was[5] and not busy and self.opened and self.chat.winfo_ismapped():
+            g['focus_if_active'](self.entry)
     def tick(self):
         if self.active:self.refresh()
         self.root.after(120,self.tick)

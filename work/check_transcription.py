@@ -23,7 +23,7 @@ def verify_cloud():
     import io
     from unittest.mock import create_autospec,patch
     from openai.resources.audio.transcriptions import Transcriptions
-    cloud=replace(ms.Settings(),cloud_voice=True)
+    cloud=replace(ms.Settings(),cloud_voice=True,vocabulary='PrivateProject, Unity')
     buf=io.BytesIO(b'test')
     result=SimpleNamespace(text='Unity',usage=SimpleNamespace(seconds=1))
     with patch.object(routing,'configured_key',return_value='test'), \
@@ -33,18 +33,25 @@ def verify_cloud():
         api=client.return_value.audio.transcriptions
         api.create=create_autospec(Transcriptions.create,return_value=result).__get__(api,Transcriptions)
         assert engine.recognize(buf,cloud)==('Unity','GPT-Transcribe')
+        assert not {'keywords','prompt'} & api.create.call_args.kwargs.keys()
+        shared=replace(cloud,cloud_vocabulary=True)
+        assert engine.recognize(buf,shared)==('Unity','GPT-Transcribe')
         assert 'Unity' in api.create.call_args.kwargs['keywords']
-        def legacy(*,model,file,timeout,prompt):
-            assert 'Unity' in prompt
+        prompts=[]
+        def legacy(*,model,file,timeout,prompt=None):
+            prompts.append(prompt)
             return result
         api.create=legacy
         assert engine.recognize(buf,cloud)==('Unity','GPT-Transcribe')
+        assert engine.recognize(buf,shared)==('Unity','GPT-Transcribe')
+        assert prompts==[None,cloud.vocabulary]
         local.assert_not_called()
         for exc,reason in ((TypeError(),'settings'),(TimeoutError(),'temporarily')):
-            def failed(*,model,file,timeout,prompt):raise exc
+            def failed(*,model,file,timeout,prompt=None):raise exc
             api.create=failed
             text,source=engine.recognize(buf,cloud)
             assert text=='local' and reason in source
+            local.assert_called_with(buf,cloud.vocabulary)
 try:
     verify_cloud()
     print('Starting model',engine.speech_name)

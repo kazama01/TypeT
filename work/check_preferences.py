@@ -4,6 +4,12 @@ from dataclasses import replace
 scratch=tempfile.TemporaryDirectory()
 ms.FILE=Path(scratch.name)/'config.json'
 assert ms.load()==ms.Settings()
+legacy=ms.asdict(ms.Settings(cloud_voice=True,vocabulary='PrivateProject'))
+del legacy['cloud_vocabulary']
+ms.FILE.write_text(ms.json.dumps(legacy))
+assert ms.load().cloud_voice and not ms.load().cloud_vocabulary
+ms.FILE.write_text(ms.json.dumps(dict(legacy,cloud_vocabulary='false')))
+assert not ms.load().cloud_vocabulary
 for field_name,invalid in [('key','F13'),('key',None),('mods',0),('mods',None)]:
     data=ms.asdict(ms.Settings(enabled=True,mods=2,key='F9',cloud_voice=True,auto_send=True))
     if invalid is None:del data[field_name]
@@ -56,6 +62,24 @@ try:
         else:raise AssertionError('expected conflict')
         assert old.active and prefs.key=='F9' and prefs==ms.load()
     finally:blocked.close()
+    # Simulate starting with a shortcut already owned by another process.
+    inactive=prefs.register(lambda:None)
+    assert not inactive.active
+    restricted=replace(prefs,permissions={**prefs.permissions,'save':'Blocked'})
+    inactive=ms.apply(inactive,restricted,lambda:None)
+    assert not inactive.active and ms.load()==restricted and 'busy' in restricted.hint(inactive)
+    inactive.close()
+    w=preferences()
+    switches=[c for c in widgets(w) if isinstance(c,tk.Checkbutton)]
+    voice=next(c for c in switches if c['text'].startswith('GPT-Transcribe'))
+    share=next(c for c in switches if 'vocabulary hints' in c['text'])
+    assert share['state']=='disabled'
+    voice.invoke();share.invoke();click(w,'Save')
+    assert ms.load().cloud_vocabulary and ms.load().cloud_voice
+    w=preferences()
+    next(c for c in widgets(w) if isinstance(c,tk.Checkbutton) and c['text'].startswith('GPT-Transcribe')).invoke()
+    click(w,'Save')
+    assert not ms.load().cloud_vocabulary and not ms.load().cloud_voice
     w=preferences();click(w,'Defaults');click(w,'Cancel');assert prefs.key=='F9'
     save_preferences(replace(prefs,enabled=False));assert not old.active
     pet.settings();pump();w=preferences();click(w,'Cancel')

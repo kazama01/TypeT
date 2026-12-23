@@ -22,6 +22,11 @@ try:
         except PermissionError:pass
         else:raise AssertionError('Publication should fail')
     assert not list(directory.iterdir())
+    other=tk.Toplevel(app)
+    caret=tk.Entry(other);caret.pack()
+    pump()
+    app.attributes('-alpha',.85)
+    alpha=app.attributes('-alpha')
     for fail in (True,False):
         beats=[]
         workers=[]
@@ -31,14 +36,17 @@ try:
             if fail:raise OSError('unavailable')
             return Image.new('RGB',(320,200),'navy')
         def tick():
-            if workers:beats.append(app.winfo_ismapped())
+            if workers:beats.append(app.attributes('-alpha'))
             if busy:app.after(40,tick)
         with patch.object(ImageGrab,'grab',slow_grab):
-            capture();tick();idle();pump(.1)
+            capture();app.after(400,caret.focus_force);tick();idle();pump(.1)
         assert workers and threading.get_ident() not in workers
-        assert beats.count(0)>=4 and app.winfo_viewable()
+        assert beats.count(0)>=4 and app.winfo_viewable() and app.attributes('-alpha')==alpha
+        assert other.focus_displayof()==caret
         assert (shot is None)==fail
         if shot is not None:preview(None)
+    other.destroy()
+    app.attributes('-alpha',1)
     live=threading.Event()
     live.since=0;live.mode='Intel + OCR';live.visual=live.words=None;live.failed=False
     first=Image.new('RGB',(480,320),(255,0,0))

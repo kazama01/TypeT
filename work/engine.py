@@ -30,7 +30,8 @@ def recognize(buf,prefs):
         try:
             key=routing.configured_key()
             if not key:raise ValueError('Missing key')
-            keywords=[s.strip() for s in prefs.vocabulary.split(',') if s.strip()]
+            vocabulary=prefs.vocabulary if prefs.cloud_vocabulary else ''
+            keywords=[s.strip() for s in vocabulary.split(',') if s.strip()]
             if 'VSR' in keywords:keywords=list(dict.fromkeys(keywords+['BSR','PSL']))
             create=routing.api_client(key).audio.transcriptions.create
             hints={}

@@ -171,6 +171,11 @@ def show_notes(event=None):
     if astra_notes:messagebox.showinfo('Astra',astra_notes)
 footer.bind('<Button-1>',show_notes)
 events=queue.Queue();history=[];shot=None;audio=None;stream=None;output=None;playing=0;busy=False
+def focus_if_active(entry):
+    try:current=entry.focus_displayof()
+    except KeyError:return  # Internal Tk widget, such as a combobox popup.
+    if current is not None and current.winfo_toplevel() is entry.winfo_toplevel():
+        entry.focus_set()
 def update(text,locked=False):
     global busy
     busy=locked
@@ -178,7 +183,7 @@ def update(text,locked=False):
     for b in (mic,screen,field,send,clear,replay,speed,archive):b.config(state='disabled' if locked else 'normal')
     sync_live()
     if not audio:replay.config(state='disabled')
-    if not locked:field.focus_set()
+    if not locked:focus_if_active(field)
 def sync_live():
     on=live is not None
     pending=stopping is not None
@@ -506,11 +511,7 @@ def capture():
     if busy:return
     if shot is not None:preview(None);return
     stop();update('Preparing screen preview…',True)
-    def captured(im):
-        app.lift()
-        preview(im)
-        field.focus_set()
-    action_ui.capture_hidden(globals(),[app],prefs.manual_scale,captured,delay=320)
+    action_ui.capture_hidden(globals(),[app],prefs.manual_scale,preview,delay=320)
 
 def save_screen(event=None):
     if not busy and not app.grab_current():

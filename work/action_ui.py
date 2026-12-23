@@ -8,7 +8,9 @@ from local_vision import capture_size
 
 def capture_hidden(g,windows,scale,ready,delay=250):
     """Hide and restore windows on Tk. Only the worker touches screenshot pixels."""
-    visible=[w for w in windows if w.winfo_ismapped()]
+    # Tk deiconify activates windows on Windows. Keep their mapping and Z order
+    # intact so switching apps while the worker runs never redirects typing.
+    visible=[(w,w.attributes('-alpha')) for w in windows if w.winfo_ismapped()]
     def grab():
         try:
             image=ImageGrab.grab(all_screens=False).convert('RGB')
@@ -16,8 +18,8 @@ def capture_hidden(g,windows,scale,ready,delay=250):
         except Exception:
             return None
     def complete(image):
-        for window in reversed(visible):
-            if window.winfo_exists():window.deiconify()
+        for window,alpha in visible:
+            if window.winfo_exists():window.attributes('-alpha',alpha)
         if image is None:
             g['update']('Screen capture unavailable.')
             return
@@ -25,7 +27,7 @@ def capture_hidden(g,windows,scale,ready,delay=250):
     def start():
         try:g['worker'](grab,complete)
         except RuntimeError:complete(None)
-    for window in visible:window.withdraw()
+    for window,_ in visible:window.attributes('-alpha',0)
     g['app'].after(delay,start)
 
 def _uia_call(fn,*args):
