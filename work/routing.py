@@ -5,7 +5,6 @@ from action_policy import RequestGrant,ScreenGrant,ongoing
 from contextvars import ContextVar
 import base64,json,re,threading,tempfile
 from pathlib import Path
-from dotenv import dotenv_values
 import spending
 
 BASE=Path(__file__).resolve().parent
@@ -17,6 +16,7 @@ from spoken_requests import DECISIONS, validate_reference
 
 def configured_key():
     if not KEY_FILE.is_file():return None
+    from dotenv import dotenv_values
     return dotenv_values(KEY_FILE,interpolate=False).get('OPENAI_API_KEY') or None
 
 class RequestCancelled(RuntimeError):
@@ -81,7 +81,7 @@ def transcription_client(key,check):
     # without interrupting concurrent chat requests.
     from openai import AsyncOpenAI,DefaultAsyncHttpxClient
     async def before_send(request):check()
-    http=DefaultAsyncHttpxClient(event_hooks={'request':[before_send]})
+    http=DefaultAsyncHttpxClient(follow_redirects=False,event_hooks={'request':[before_send]})
     return AsyncOpenAI(api_key=key,base_url='https://api.openai.com/v1',max_retries=0,http_client=http)
 
 # The HTTP client is shared by background and foreground workers. Bind
@@ -95,7 +95,7 @@ def api_client(key):
     with _lock:
         if _client is None or _client.api_key!=key:
             from openai import OpenAI,DefaultHttpxClient
-            http=DefaultHttpxClient(event_hooks={'request':[_before_send]})
+            http=DefaultHttpxClient(follow_redirects=False,event_hooks={'request':[_before_send]})
             _client=OpenAI(api_key=key,base_url='https://api.openai.com/v1',timeout=25,max_retries=0,http_client=http)
         return _client
 

@@ -109,7 +109,9 @@ class ScreenGrant(RequestGrant):
     fresh:Callable[[],bool]|None=None
 
     def __call__(self):
-        return super().__call__() and (self.fresh is None or self.fresh())
+        if not super().__call__():return False
+        # The chat or grant can be revoked while the frame is checked.
+        return self.fresh is None or (self.fresh() and super().__call__())
 
     def for_summary(self):
         # Summaries still send chat history, but no longer send the observation.

@@ -1,5 +1,6 @@
 """Local command interface shared by pet, full window and microphone."""
 import time,threading
+from contextlib import contextmanager
 import tkinter as tk
 import isolated
 from tkinter import messagebox,simpledialog
@@ -19,18 +20,29 @@ def authorized(g,epoch,required,confirmed):
     return (not g['closing'].is_set() and generation(g,required)==epoch
             and (mode is action_policy.Decision.ALLOW or (confirmed and mode is action_policy.Decision.ASK)))
 
+@contextmanager
+def pause_capture(g):
+    """Pause Local Vision across nested Tk transitions and discard in-flight frames."""
+    token=g.get('live')
+    if token is None:
+        yield
+        return
+    already_paused=getattr(token,'capture_after',0)==float('inf')
+    token.capture_after=float('inf')
+    try:
+        yield
+    except Exception:
+        # A failed transition may leave an unprotected window visible.
+        if token is g.get('live'):g['end_live']('Stopped vision to protect the chat.')
+        raise
+    finally:
+        if not already_paused and token is g.get('live'):token.capture_after=time.monotonic()
+
 def confirm_transfer(g,title,prompt,owner):
     """Keep transfer confirmations out of Local Vision, even on errors."""
-    token=g.get('live')
-    if token is not None:
-        already_paused=getattr(token,'capture_after',0)==float('inf')
-        token.capture_after=float('inf')
-    try:
-        return messagebox.askyesno(title,prompt,parent=owner,default='no')
-    except tk.TclError:return False
-    finally:
-        # Reject queued frames sampled before or during this dialog.
-        if token is not None and not already_paused:token.capture_after=time.monotonic()
+    with pause_capture(g):
+        try:return messagebox.askyesno(title,prompt,parent=owner,default='no')
+        except tk.TclError:return False
 
 def _grab_image(deadline,allowed):
     return isolated.run('capture',[],deadline,allowed,allowed)

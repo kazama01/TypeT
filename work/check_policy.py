@@ -2,7 +2,7 @@
 from functools import partial
 from unittest.mock import Mock,patch
 import actions,routing,web_lookup
-from action_policy import (Decision, RequestGrant, RouteGrant, configured, required_settings,
+from action_policy import (Decision, RequestGrant, RouteGrant, ScreenGrant, configured, required_settings,
                            model_decision, route_payload)
 from spoken_requests import DECISIONS
 
@@ -139,6 +139,21 @@ assert web_lookup.standalone('it '+'x'*897,previous,reference('it')) is None
 for name in ('astra','type'):
     reject(actions.interpret,proposal(name,'it','send it',reference=reference('it')),'send it')
 print('PASS: standalone text and verbatim single-span substitution with immediate prior user data')
+
+# Both the permission and chat must still be valid after frame validation.
+for revoked in ('active','chat'):
+    state={'active':True,'chat':True}
+    def check_frame():
+        state[revoked]=False
+        return True
+    grant=ScreenGrant(lambda:state['active'],check_frame,chat_available=lambda:state['chat'])
+    with patch.object(routing,'_http_grant') as binding:
+        binding.get.return_value=grant
+        try:routing._before_send(None)
+        except routing.ScreenCancelled:pass
+        else:raise AssertionError('Revoked screen grant reached HTTP during '+revoked+' change')
+    assert not state[revoked]
+print('PASS: screen permission and chat existence rechecked after frame validation')
 
 # A tool-free classification cannot choose the backend, rewrite the query, or
 # supply a topic before a successful second request. Missing output fails closed.

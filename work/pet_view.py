@@ -3,6 +3,7 @@ import ctypes, json, os, tkinter as tk
 from pathlib import Path
 from PIL import Image,ImageTk
 from ctypes import wintypes
+from action_ui import pause_capture
 KEY='#02fe01'
 PAPER='#fffaf5'
 INK='#392d2c'
@@ -181,18 +182,21 @@ class Pet:
         if self.g['capturing']():return
         if self.g['shot'] is not None:
             self.g['status'].config(text='Send or remove the preview before switching to pet mode.');return
-        self.active=True;self.root.withdraw();self.area()
-        self.pet.deiconify();self.pet.lift();self.opened=True;self.last=None
-        self.refresh();self.show_chat()
+        with pause_capture(self.g):
+            self.active=True;self.root.withdraw();self.area()
+            self.pet.deiconify();self.pet.lift();self.opened=True;self.last=None
+            self.refresh();self.show_chat()
     def settings(self):
         if self.g['capturing']():return
-        self.active=False;self.chat.withdraw();self.pet.withdraw()
-        self.root.deiconify();self.root.lift();self.root.focus_force()
-        if self.g['live'] and not self.g['affinity'](17):self.g['end_live']()
+        with pause_capture(self.g):
+            self.active=False;self.chat.withdraw();self.pet.withdraw()
+            self.root.deiconify();self.root.lift();self.root.focus_force()
+            if self.g['live'] and not self.g['affinity'](17):self.g['end_live']()
     def show_chat(self):
         if not self.active or self.g['capturing']():return
-        self.position();self.chat.deiconify();self.chat.lift()
-        self.chat.update_idletasks();self.protect()
+        with pause_capture(self.g):
+            self.position();self.chat.deiconify();self.chat.lift()
+            self.chat.update_idletasks();self.protect()
     def focus(self,event=None):
         if self.g['capturing']():return 'break'
         self.opened=True;self.show_chat();self.entry.focus_force();self.entry.icursor('end')

@@ -171,3 +171,34 @@ with patch.object(routing,'_client',None),patch.object(routing,'configured_key',
     assert routing._http_grant.get() is None
     routing._client.close()
 print('PASS: pending fallback selection and HTTP input honor revocation')
+
+# Use the SDK's actual client defaults with offline transports. A 307/308
+# preserves the POST body, including any private text, pixels or audio.
+import asyncio
+async def check_redirects(code):
+    requests=[]
+    def redirect(req):
+        requests.append((req.method,req.url.host))
+        if len(requests)>1:raise AssertionError('Replayed a private POST')
+        return httpx2.Response(code,headers={'Location':'https://other.invalid/replay'})
+    transport=httpx2.MockTransport(redirect)
+    sync,async_client=openai.DefaultHttpxClient,openai.DefaultAsyncHttpxClient
+    with patch.object(openai,'DefaultHttpxClient',lambda **kw:sync(transport=transport,**kw)), \
+         patch.object(openai,'DefaultAsyncHttpxClient',lambda **kw:async_client(transport=transport,**kw)), \
+         patch.object(routing,'_client',None),patch.object(routing,'configured_key',return_value='test'), \
+         patch.object(routing,'codex') as fallback,patch.object(routing.spending,'log') as charge:
+        try:routing.deliver('test','synthetic',None,False)
+        except openai.APIStatusError as exc:assert exc.status_code==code
+        else:raise AssertionError('Accepted redirected chat response')
+        finally:routing._client.close()
+        assert requests==[('POST','api.openai.com')]
+        fallback.assert_not_called()
+        charge.assert_not_called()
+        requests.clear()
+        async with routing.transcription_client('test',lambda:None) as client:
+            try:await client.audio.transcriptions.create(file=('mock.wav',b'fake','audio/wav'),model='gpt-transcribe')
+            except openai.APIStatusError as exc:assert exc.status_code==code
+            else:raise AssertionError('Accepted redirected audio response')
+        assert requests==[('POST','api.openai.com')]
+for status in (307,308):asyncio.run(check_redirects(status))
+print('PASS: chat and voice reject 307 and 308 without replay')

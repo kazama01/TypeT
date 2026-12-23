@@ -33,11 +33,49 @@ try:
     pet.show();assert flags()==(0,0,0)
     pet.settings();toggle_live();pet.show();assert flags()[1:]==(17,17)
     received((live,None,0));assert flags()==(0,0,0)
-    # Hold an inference open until stop interrupts the server, then delay reaping.
+    # Protect each destination before the capture loop can see its first frame.
     from unittest.mock import Mock,patch
     import local_vision
     import sys
     real_affinity=affinity
+    pet.settings()
+    toggle_live()
+    session=live
+    def verify_mapping(window):
+        original=window.deiconify
+        def show():
+            assert session.capture_after==float('inf')
+            return original()
+        return patch.object(window,'deiconify',show)
+    def verify_protection(value,window=None):
+        if value:assert session.capture_after==float('inf')
+        return real_affinity(value,window)
+    with verify_mapping(pet.pet),verify_mapping(pet.chat),verify_mapping(app), \
+         patch.object(sys.modules[__name__],'affinity',verify_protection):
+        pet.show()
+        assert live is session and session.capture_after<=time.monotonic()
+        with action_ui.pause_capture(globals()):
+            pet.show_chat()
+            assert session.capture_after==float('inf')
+        pet.hide_chat()
+        sampled=time.monotonic()
+        pet.show_chat()
+        assert sampled<=session.capture_after<=time.monotonic()
+        previous=latest
+        received((session,Image.new('RGB',(8,8)),sampled))
+        assert latest is previous
+        pet.settings()
+        assert flag(app)==17 and session.capture_after<=time.monotonic()
+    def fail_protection(value,window=None):
+        if value and window is pet.chat:
+            assert session.capture_after==float('inf')
+            return 0
+        return real_affinity(value,window)
+    with patch.object(sys.modules[__name__],'affinity',fail_protection):
+        pet.show()
+    assert live is None and session.is_set() and session.capture_after==float('inf')
+    assert flags()==(0,0,0)
+    print('PASS: captures paused through window transitions and stopped on protection failure')
     for persistent in (False,True):
         toggle_live();assert flag(app)==17
         attempts=[]
