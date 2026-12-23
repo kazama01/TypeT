@@ -62,6 +62,28 @@ try:
     def snapshot():
         return {p.name:p.read_bytes() for p in mic_settings.FILE.parent.iterdir() if p.is_file()}
     baseline=snapshot()
+    for delay in (False,True):
+        started=threading.Event()
+        release=threading.Event()
+        retired=threading.Event()
+        def register_native(*args):
+            started.set()
+            if not delay:raise OSError('Registration failed')
+            assert release.wait(3)
+            return True
+        with patch.object(mic_settings.Settings,'register',capture_binding), \
+             patch.object(MicKey,'STARTUP_TIMEOUT',.2), \
+             patch.object(ctypes.windll.user32,'RegisterHotKey',register_native), \
+             patch.object(ctypes.windll.user32,'UnregisterHotKey',lambda *args:retired.set()):
+            start=time.monotonic()
+            try:mic_settings.apply(hotkey,replace(prefs,key='F10'),mic_pressed)
+            except ValueError as exc:assert 'Shortcut unavailable' in str(exc)
+            else:raise AssertionError('Failed binding accepted')
+            finally:release.set()
+            assert started.is_set() and time.monotonic()-start<1
+            provisional.thread.join(1)
+            assert not provisional.thread.is_alive() and retired.is_set()==delay
+            assert not provisional.active and original.active and snapshot()==baseline
     for obj,method in ((mic_settings.os,'replace'),(mic_settings.json,'dump')):
         with patch.object(mic_settings.Settings,'register',capture_binding),patch.object(obj,method,fail_save):
             try:mic_settings.apply(hotkey,replace(prefs,key='F10'),mic_pressed)

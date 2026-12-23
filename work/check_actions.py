@@ -180,6 +180,12 @@ try:
     assert not actions.interpret(dict(action='open',argument='Notepad'),'Open Notepad')[1]
     assert actions.interpret(dict(action='note',argument='test'),'Add a note test')==(('note','test'),False)
     assert actions.interpret(dict(action='note',argument='test'),'Jot this down for me: test.')==(('note','test'),True)
+    for kind,question in [('type','Please write the words AbC-123 in Notepad'),
+                          ('note','JOT this down: AbC-123'),('handoff','Send to Skydive: AbC-123')]:
+        assert actions.interpret(dict(action=kind,argument='AbC-123'),question)==((kind,'AbC-123'),True)
+        try:actions.interpret(dict(action=kind,argument='abc-123'),question)
+        except ValueError:pass
+        else:raise AssertionError('Changed payload spelling accepted')
     with patch.object(engine,'reply',return_value=dict(command=dict(action='open',argument='Notepad'))):
         for question in ('Do not open Notepad.', 'What does this window say?'):
             messagebox.askyesno.reset_mock()
@@ -300,6 +306,27 @@ time.sleep(30)"""
         assert 'Could not save note' in status['text'] and field.get()=='Add a note retry later'
         assert all(str(widget['state'])=='normal' for widget in (field,send,mic,clear))
     run('Find files named Notes');idle();assert app.grab_current();app.grab_current().destroy()
+    dropdown=ms.ttk.Combobox(pet.chat,values=('One','Two'))
+    dropdown.place(x=0,y=0)
+    pump(.1)
+    gate.clear()
+    def pending_results(*args):
+        gate.wait(3)
+        return [],False
+    with patch.object(actions,'search',pending_results):
+        run('Find files named Notes')
+        assert busy
+        app.tk.call('ttk::combobox::Post',dropdown)
+        try:
+            pump(.1)
+            owner=str(app.tk.call('grab','current',app))
+            assert owner.startswith(str(dropdown)+'.')
+            gate.set();idle()
+            assert str(app.tk.call('grab','current',app))==owner
+            assert field['state']=='normal' and 'Search finished' in status['text']
+        finally:
+            app.tk.call('ttk::combobox::Unpost',dropdown)
+            dropdown.destroy()
     def slow_search(arg,deadline,allowed):
         started.set();gate.wait(3)
         return [base/'private.txt'],False

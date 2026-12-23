@@ -273,12 +273,16 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
         finish('Copied the last English reply')
     elif kind=='find':
         update('Searching local filenames…',True)
+        def grab_owner():
+            # Tcl-only widgets such as the ttk combobox popdown have no
+            # Tkinter wrapper for grab_current() to resolve.
+            return str(root.tk.call('grab','current',root))
         def results(pair):
             paths,partial=pair
             # The user can switch views or hide the pet while the search runs.
             current=g.get('pet')
             parent=current.chat if current and current.active else root
-            if not parent.winfo_viewable() or root.grab_current():
+            if not parent.winfo_viewable() or grab_owner():
                 update('Search finished · Reopen the chat and retry to see results.');return
             win=tk.Toplevel(parent);win.transient(parent);win.title('Type T · Local file matches')
             win.configure(bg=g['bg'],padx=12,pady=12)
@@ -290,14 +294,14 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
             box.config(state='disabled')
             win.bind('<Escape>',lambda e:win.destroy())
             def release_hidden(event):
-                if event.widget is win and win.grab_current() is win:
+                if event.widget is win and grab_owner()==str(win):
                     win.grab_release()
                     win.after_idle(win.destroy)
             win.bind('<Unmap>',release_hidden)
             win.update_idletasks()
             if not allowed():
                 win.destroy();cancelled();return
-            if not parent.winfo_viewable() or not win.winfo_viewable() or root.grab_current():
+            if not parent.winfo_viewable() or not win.winfo_viewable() or grab_owner():
                 win.destroy();update('Search results hidden · Retry when the chat is visible.');return
             finish(f'{len(paths)} file matches'+(' · Partial results' if partial else ''))
             win.grab_set();win.focus_force()

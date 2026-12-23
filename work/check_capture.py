@@ -11,6 +11,17 @@ try:
     import _winapi
     outside=base/'outside';outside.mkdir()
     note=outside/'Notes.txt';note.write_text('original')
+    for dest in (Path(r'\\example.invalid\share'),Path(r'Z:\mapped')):
+        with patch.object(actions,'folder',return_value=dest), \
+             patch.object(actions.ct.windll.kernel32,'GetDriveTypeW',return_value=4) as drive, \
+             patch.object(Path,'mkdir') as mkdir,patch.object(Path,'is_symlink') as probe:
+            for write in (lambda:actions.save_image(Image.new('RGB',(8,8))),lambda:actions.append_note('private')):
+                try:write()
+                except OSError:pass
+                else:raise AssertionError('Network destination accepted')
+            assert drive.called==(dest.drive=='Z:')
+            mkdir.assert_not_called()
+            probe.assert_not_called()
     for key in ('Pictures','Documents'):
         parent=base/key;parent.mkdir()
         link=parent/'Type T'
@@ -28,7 +39,7 @@ try:
         except OSError as exc:
             if exc.winerror!=1314:raise
             with patch.object(Path,'is_symlink',return_value=True):reject_redirect()
-            link.rmdir()
+            assert not link.exists()
         else:
             try:reject_redirect()
             finally:link.unlink()
@@ -52,8 +63,7 @@ try:
     # Pause just before the final commit. Even restoring the old permission
     # cannot resurrect a save whose permission generation has expired.
     original=prefs
-    epoch=action_ui.generation(globals(),('save',))
-    commit=actions.capture_commit
+    commit=actions.output_commit
     waiting=threading.Event()
     resume=threading.Event()
     results=[]
@@ -67,16 +77,30 @@ try:
             commit.acquire()
         def __exit__(self,*exc):commit.release()
     def publish():
-        allowed=lambda:action_ui.authorized(globals(),epoch,('save',),True)
-        results.append(actions.save_image(Image.new('RGB',(8,8)),allowed))
-    with patch.object(actions,'capture_commit',Gate()):
-        thread=threading.Thread(target=publish)
-        thread.start()
-        assert waiting.wait(3) and list(directory.iterdir())
-        save_preferences(replace(original,permissions={**original.permissions,'save':'Blocked'}))
-        save_preferences(original)
-        resume.set();thread.join(3)
-    assert len(updates)==2 and results==[None] and not list(directory.iterdir())
+        allowed=lambda:action_ui.authorized(globals(),epoch,(kind,),True)
+        if kind=='note':results.append(actions.append_note('private',allowed))
+        else:results.append(actions.save_image(Image.new('RGB',(8,8)),allowed))
+    with patch.object(actions,'output_commit',Gate()):
+        for kind in ('save','note'):
+            waiting.clear();resume.clear()
+            epoch=action_ui.generation(globals(),(kind,))
+            thread=threading.Thread(target=publish)
+            thread.start()
+            assert waiting.wait(3)
+            if kind=='save':assert list(directory.iterdir())
+            save_preferences(replace(original,permissions={**original.permissions,kind:'Blocked'}))
+            save_preferences(original)
+            resume.set();thread.join(3)
+    assert len(updates)==4 and results==[None,None] and not list(directory.iterdir())
+    assert not (base/'Documents'/'Type T'/'Notes.txt').exists()
+    writer=Mock()
+    def flush(*args):assert commit.locked()
+    with patch.object(Path,'open') as opened:
+        opened.return_value.__enter__.return_value=writer
+        opened.return_value.__exit__.side_effect=flush
+        actions.append_note('example')
+        writer.write.assert_called_once_with('example\n')
+        opened.return_value.__exit__.assert_called_once()
     def check_rename(*args):
         assert commit.locked()
         raise PermissionError()

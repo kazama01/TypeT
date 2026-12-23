@@ -38,26 +38,39 @@ class Endpoint:
 
 class MicKey:
     # Give WM_HOTKEY its own message queue so Tk cannot consume the event.
+    STARTUP_TIMEOUT=1
     def __init__(self,callback,modifiers=3,key=0x54):
         self.combo=(modifiers,key)
         self.ready=threading.Event()
         self.retiring=threading.Event()
         self.active=False
         if not key:return
+        self.startup=threading.Lock()
         self.thread=threading.Thread(target=self.run,args=(callback,),daemon=True)
         self.thread.start()
-        self.ready.wait()
+        if not self.ready.wait(self.STARTUP_TIMEOUT):
+            with self.startup:
+                self.retiring.set()
+                self.active=False
 
     def run(self,callback):
-        user=ctypes.windll.user32
-        self.tid=ctypes.windll.kernel32.GetCurrentThreadId()
-        msg=wintypes.MSG()
-        user.PeekMessageW(ctypes.byref(msg),None,0,0,0)
-        mods,key=self.combo
-        self.active=bool(user.RegisterHotKey(None,1,0x4000|mods,key))
-        self.ready.set()
-        if not self.active:return
+        registered=False
         try:
+            try:
+                user=ctypes.windll.user32
+                self.tid=ctypes.windll.kernel32.GetCurrentThreadId()
+                msg=wintypes.MSG()
+                user.PeekMessageW(ctypes.byref(msg),None,0,0,0)
+                mods,key=self.combo
+                if self.retiring.is_set():return
+                registered=bool(user.RegisterHotKey(None,1,0x4000|mods,key))
+                with self.startup:
+                    if not registered or self.retiring.is_set():return
+                    self.active=True
+            except Exception:
+                # Settings treats an inactive binding as registration failure.
+                return
+            finally:self.ready.set()
             while not self.retiring.is_set():
                 # Bound the wait even if Windows cannot post the wake-up message.
                 if not user.PeekMessageW(ctypes.byref(msg),None,0,0,1):
@@ -66,8 +79,9 @@ class MicKey:
                 if msg.message==0x12:break
                 if msg.message==0x312 and msg.wParam==1 and not self.retiring.is_set():callback()
         finally:
-            user.UnregisterHotKey(None,1)
-            self.active=False
+            try:
+                if registered:user.UnregisterHotKey(None,1)
+            finally:self.active=False
 
     def close(self):
         self.retiring.set()

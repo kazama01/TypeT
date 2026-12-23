@@ -61,6 +61,9 @@ def parse(message):
 def paraphrase(name,value,original):
     """Require the action and its payload to come from the current request."""
     payload=re.escape(value)
+    if name in ('type','note','handoff'):
+        # Match command wording flexibly but never rewrite the user's text.
+        payload='(?-i:'+payload+')'
     if name=='open':
         payload='(?:'+'|'.join(re.escape(k) for k in [value,*[k for k,v in ALIASES.items() if v==value]])+')'
     patterns={
@@ -112,15 +115,25 @@ def folder(name):
 
 def output_directory(name):
     directory=folder(name)/'Type T'
+    check_directory(directory)
     directory.mkdir(parents=True,exist_ok=True)
     check_directory(directory)
     return directory
 
 def check_directory(directory):
-    if directory.is_symlink() or directory.is_junction():
-        raise OSError('Redirected Type T output folder')
+    # Reject UNC/device paths before any filesystem probe. Drive letters may
+    # also map to a remote share. Permit removable, fixed and RAM drives.
+    if (not directory.is_absolute() or not re.fullmatch('[A-Za-z]:',directory.drive)
+            or '..' in directory.parts or ct.windll.kernel32.GetDriveTypeW(directory.anchor) not in (2,3,6)):
+        raise OSError('Type T output requires a local drive')
+    current=Path(directory.anchor)
+    for part in directory.parts[1:]:
+        current=current/part
+        if current.is_symlink() or current.is_junction():
+            raise OSError('Redirected Type T output folder')
 
-capture_commit=threading.Lock()
+# Settings and chat changes hold this same lock when advancing generations.
+output_commit=threading.Lock()
 
 def save_image(image,allowed=None):
     if allowed is not None and not allowed():return None
@@ -139,7 +152,7 @@ def save_image(image,allowed=None):
             f.write(encoded.getbuffer())
         # Windows rename is atomic and refuses to overwrite an existing capture.
         check_directory(directory)
-        with capture_commit:
+        with output_commit:
             if allowed is not None and not allowed():return None
             temporary.rename(path)
             temporary=None
@@ -151,10 +164,11 @@ def append_note(text,allowed=None):
     if allowed is not None and not allowed():return None
     path=output_directory('Documents')/'Notes.txt'
     if path.is_symlink():raise OSError()
-    if allowed is not None and not allowed():return None
-    with path.open('a',encoding='utf8') as f:
+    with output_commit:
         if allowed is not None and not allowed():return None
-        f.write(text+'\n')
+        # Closing the buffered writer is part of the authorized operation.
+        with path.open('a',encoding='utf8') as f:
+            f.write(text+'\n')
     return path
 
 SEARCH_SECONDS=8
