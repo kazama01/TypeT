@@ -33,13 +33,13 @@ def screen_opt_out(message):
                  r'\1 not',words)
     # Hyphens and speech pauses normalize to spaces. A location restriction
     # may precede or follow the device, independent of the requested action.
-    if re.search(r'\b(?:off ?line|locally|on device|(?:use|using) (?:the |my )?local '
-                 r'(?:vision|ocr|model|processing))\b',words):
+    limit=r'(?:only|solely|exclusively|strictly|entirely|fully|wholly|completely|purely|just)'
+    local=rf'(?:(?:the|my|our|a|{limit}) ){{0,3}}local(?: (?:vision|processing|ocr|model))?'
+    if re.search(rf'\b(?:off ?line|locally|on device|(?:use|using) {local})\b',words):
         return True
     device=r'(?:my |this |the |our )?(?:own |local )?(?:pc|computer|device|machine|laptop|desktop|workstation)'
     on_device=rf'(?:on|within|inside) {device}'
-    location=rf'(?:{on_device}|local(?: (?:vision|processing|ocr|model))?)'
-    limit=r'(?:only|solely|exclusively|strictly|entirely|fully|wholly|completely|purely|just)'
+    location=rf'(?:{on_device}|{local})'
     # Apply both the place of processing and where the data must stay,
     # regardless of whether the request uses an imperative or a statement.
     processing=(r'(?:process(?:ing|ed)?|analy[sz](?:e|ed|ing)|run ocr|'
@@ -58,12 +58,9 @@ def screen_opt_out(message):
                  r'consent|authorize|authorise|allow|permit|approve|'
                  r'give (?:you )?(?:permission|consent))\b',words):
         return True
-    # An explicit prohibition takes priority even if the user names an
-    # unfamiliar destination or uses an unexpected verb for sharing.
-    if re.search(r'(?:^|\b(?:and|but|please|also|just|you) )(?:dont|don t|do not|never|'
-                 r'must not|mustnt|should not|shouldnt|refrain from)\b',words):
-        return True
-    if re.search(r'\b(?:dont|don t|not|never|avoid|without) (?:ever )?(?:look|see|read|access|record|view)\b',words):
+    # A read-only request can prohibit changes while still allowing inspection.
+    if re.search(r'\b(?:dont|don t|not|never|avoid|without|refrain from) (?:ever )?'
+                 r'(?:look|see|read|access|record|view|inspect|process|analy[sz]e|save|store)\b',words):
         return True
     # Crossing the device boundary can be described without "upload" or
     # "share", e.g. "nothing goes beyond this PC" or "not off my laptop".
@@ -72,8 +69,9 @@ def screen_opt_out(message):
         return True
     # Bind a refusal to the following transfer or destination. A server,
     # website or upload mentioned before "is not responding" is diagnostic.
-    refusal=r'(?:off|out of|away from|nowhere|no|not|never|nothing|without|avoid|skip|stop|disable|refuse|refrain|cannot|forbid|prohibit|prevent)'
+    refusal=r'(?:off|out of|away from|nowhere|no|not|never|nothing|without|avoid|skip|stop|disable|refuse|refrain|cannot|forbid|prohibit|prevent|don t)'
     transfer=(r'(?:send(?:ing)?|sent|uploads?|uploading|uploaded|shar(?:e|ed|ing)|transmit(?:ting|ted)?|'
+              r'transfer(?:ring|red)?|pass(?:ing)? (?:it|this|the image) along|put (?:it|this|the image) anywhere|'
               r'forward(?:ing|ed)?|post(?:ing|ed)?|publish(?:ing|ed)?|leaves?|leaving|captur(?:e|ing)|screenshots?)')
     destination=(r'(?:cloud|on ?line|web|websites?|www|internet|net|public(?:ly)?|third part(?:y|ies)|'
                  r'(?:chat ?)?gpt|open ?ai|api|social media|data centers?|networks?|platforms?|storage|'
@@ -94,6 +92,40 @@ ALIASES={'sky dive':'skydive','jetbrains rider':'rider','google chrome':'chrome'
 LIMITS={'find':120,'type':500,'note':500,'handoff':900}
 ROUTES=('astra','web')
 NO_ARGUMENT=('save','copy','click',*ROUTES)
+
+# These cues can only waive an extra confirmation. They never select an
+# operation or change the user's payload. Unfamiliar wording still reaches UI.
+ACTION_CUES={
+    'save':r'screen ?shot|screen capture|snapshot|screen|desktop|display',
+    'open':r'open|launch|start|bring up|pull up|fire (?:it )?up|run',
+    'copy':r'copy|clipboard',
+    'click':r'click|press|activate|tap',
+    'volume':r'volume|louder|quieter|sound|audio|turn (?:it )?(?:up|down)',
+    'find':r'find|search|locate|look for',
+    'type':r'type|write|insert|enter|put|paste',
+    'note':r'note|jot|write (?:this |it )?down',
+    'handoff':r'ask|tell|pass|send|hand (?:it )?off',
+    'astra':r'astra',
+    'web':r'web|online|internet|google|browse|look (?:it |this )?up|sources',
+}
+
+def needs_confirmation(name,arg,evidence,original,web_mode):
+    if re.search(r"\b(?:never|avoid|not|unless|instead of|if|without|no|dont|stop)\b|n['’]t\b",original,re.I):
+        return True
+    if name=='web' and web_mode in ('Ask first','Automatic'):
+        # Freshness is an explicit exception to keyword-only routing.
+        import web_lookup
+        if web_lookup.CURRENT.search(original):return False
+    if name not in ROUTES and re.search(r'\b(?:how (?:do|can|would|should) (?:i|we)|how to|what does|what is|explain how)\b',original,re.I):
+        return True
+    if not re.search(rf'\b(?:{ACTION_CUES[name]})\b',evidence,re.I):
+        return True
+    if name=='volume':
+        direction='up|louder|increase|raise' if arg=='up' else 'down|quieter|decrease|lower|reduce'
+        return not re.search(rf'\b(?:{direction})\b',original,re.I)
+    if name=='save':
+        return not re.search(r'\b(?:save|take|grab|capture|snap|keep)\b',evidence,re.I)
+    return False
 
 def operation(name,arg):
     """Validate data, never a command line. Both entry points use these limits."""
@@ -119,7 +151,7 @@ def shortcut(text):
     if name=='look' and not arg:return name,''
     return operation(name,arg)
 
-def interpret(args,original):
+def interpret(args,original,*,web_mode='Keyword only'):
     """Bind a single proposal to this turn without parsing its sentence structure."""
     if not isinstance(args,dict) or set(args)!={'action','argument','evidence','intent'}:
         raise ValueError('Invalid command proposal')
@@ -136,12 +168,8 @@ def interpret(args,original):
     if name in ('astra','handoff'):
         target=r'\bastra\b' if name=='astra' else r'\bsky\s?dive\b'
         if not re.search(target,original,re.I):raise ValueError('Missing named destination')
-    if name in ROUTES:
-        return (name,arg),args['intent']=='implied'
-    # A negative or conditional instruction cannot authorize automatic side effects.
-    if re.search(r"\b(?:never|avoid|not|unless|instead of|do not|if|without)\b|n['’]t\b",original,re.I):
-        return (name,arg),True
-    return (name,arg),args['intent']=='implied'
+    confirm=args['intent']=='implied' or needs_confirmation(name,arg,evidence,original,web_mode)
+    return (name,arg),confirm
 
 def folder(name):
     key=r'Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'

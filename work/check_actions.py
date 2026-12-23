@@ -222,6 +222,26 @@ try:
             try:actions.interpret({**args,**bad},question)
             except ValueError:pass
             else:raise AssertionError('Invalid proposal accepted')
+    current='What is the latest Unity version?'
+    search_proposal=dict(action='web',argument='',intent='direct',evidence=current)
+    assert actions.interpret(search_proposal,current)[1]
+    assert not actions.interpret(search_proposal,current,web_mode='Automatic')[1]
+    for kind,question,excerpt in [('save','How do I use Notepad?','Notepad'),
+                                  ('save','Can you describe the picture?','picture'),
+                                  ('save','Where is my screenshot?','screenshot'),
+                                  ('save','How do I take a screenshot?','take a screenshot'),
+                                  ('copy','What does this do?','this'),
+                                  ('click','That looks great.','That'),
+                                  ('web','Do not search the web','search the web'),
+                                  ('astra','Do not ask Astra','ask Astra'),
+                                  ('web','If you search online, how much is it?','search online')]:
+        proposal=dict(action=kind,argument='',intent='direct',evidence=excerpt)
+        assert actions.interpret(proposal,question)[1]
+        with patch.object(engine,'reply',return_value=dict(command=proposal)) as model, \
+             patch.object(action_ui,'capture_hidden') as capture,patch.object(messagebox,'askyesno',return_value=False):
+            run(question);idle()
+            assert not astra_pending and model.call_count==1
+            capture.assert_not_called()
     with patch.object(engine,'reply',return_value=dict(command=dict(action='open',argument='Notepad',
                                                                       intent='direct',evidence='open Notepad'))):
         for question in ('Do not open Notepad.', 'What does this window say?'):
@@ -715,6 +735,9 @@ time.sleep(30)"""
     with patch.object(action_ui,'capture_hidden') as capture,patch.object(engine,'reply') as cloud, \
          patch.object(messagebox,'askyesno',return_value=True) as prompt:
         for request in ("Look at my screen and don't send it to GPT",
+                        'Look at my screen using only the local model',
+                        'Look at my screen using exclusively my local OCR',
+                        "Look at my screen but don't upload it",
                         'Look at my screen and do everything on this machine',
                         'Look at my screen and make sure it stays local',
                         'Read my screen and ensure all data remains private',
@@ -762,6 +785,7 @@ time.sleep(30)"""
             assert status['text']==actions.SCREEN_SKIPPED and not busy
             assert field.get()==request
         # A model-requested capture must obey the same restriction.
+        action_ui.dispatch(globals(),('look','Look at my screen using only the local model'))
         action_ui.dispatch(globals(),('look','Read this window. Do not send anything.'))
         action_ui.dispatch(globals(),('look',"I don't want the image to go outside my computer"))
         preview(fake)
@@ -781,6 +805,10 @@ time.sleep(30)"""
         cloud.assert_not_called()
         assert not sent
     assert not actions.screen_opt_out('Look at my screen and explain why there is no signal')
+    with patch.object(action_ui,'capture_hidden') as capture:
+        run("Look at my screen and don't change anything")
+        capture.assert_called_once()
+        update('Ready')
     assert not actions.screen_opt_out('Explain the error on my computer')
     assert not actions.screen_opt_out('Read only the highlighted line')
     assert not actions.screen_opt_out("I don't understand the error on my screen")
@@ -801,7 +829,8 @@ time.sleep(30)"""
         prompt.assert_not_called()
         run('Look at my screen and only describe the desktop wallpaper')
         prompt.assert_called_once()
-        for diagnostic in ('tell me why the server is not responding','explain why the website is not loading',
+        for diagnostic in ("don't change anything","don't click on anything",
+                           'tell me why the server is not responding','explain why the website is not loading',
                            'explain why my upload is not working'):
             prompt.reset_mock()
             run('Look at my screen and '+diagnostic)

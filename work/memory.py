@@ -13,8 +13,22 @@ class Memory:
         self._selection=threading.Lock()
         self.path = Path(path) if path else Path(os.environ['LOCALAPPDATA'])/'TypeT'/'memory.sqlite3'
         self.path.parent.mkdir(parents=True,exist_ok=True)
+        self.secure_fts=sqlite3.sqlite_version_info>=(3,42,0)
         with self.connection() as db:
+            # Readers can resume an initialized store alongside a reserved writer.
+            db.execute('BEGIN')
+            objects={row[0] for row in db.execute('SELECT name FROM sqlite_master')}
+            required={'chats','state','turns','by_chat','terms','terms_config','add_terms','remove_terms'}
+            if required<=objects and not self._needs_fts_upgrade(db):
+                active=self._active(db)
+                if active is not None:
+                    self.chat=active
+                    return
+            # Drop the read snapshot before competing for the writer lock.
+            # Recheck schema, migration and selection under that lock.
+            db.rollback()
             db.executescript("""
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY CHECK(id=1), active TEXT);
                 CREATE TABLE IF NOT EXISTS turns(
@@ -29,20 +43,20 @@ class Memory:
                     DELETE FROM terms WHERE rowid=old.id;
                 END;
             """)
-            db.execute('BEGIN IMMEDIATE')
-            self.secure_fts=sqlite3.sqlite_version_info>=(3,42,0)
-            # A secure deletion can upgrade FTS5 from format 4 to 5. Read
-            # the configuration directly before an older engine touches it.
-            if not self.secure_fts and db.execute(
-                    "SELECT 1 FROM terms_config WHERE k='version' AND v>=5").fetchone():
-                raise IncompatibleHistory('Saved history requires SQLite 3.42 or newer.')
-            if self.secure_fts and not db.execute(
-                    "SELECT 1 FROM terms_config WHERE k='secure-delete' AND v=1").fetchone():
+            if self._needs_fts_upgrade(db):
                 db.execute("INSERT INTO terms(terms,rank) VALUES('secure-delete',1)")
                 # Remove segments left behind by deletions in earlier app versions.
                 db.execute("INSERT INTO terms(terms) VALUES('rebuild')")
             active=self._active(db)
             self.chat=active if active is not None else self._new(db)
+
+    def _needs_fts_upgrade(self,db):
+        # Inspect the config before an older SQLite engine touches a format 5 index.
+        if not self.secure_fts and db.execute(
+                "SELECT 1 FROM terms_config WHERE k='version' AND v>=5").fetchone():
+            raise IncompatibleHistory('Saved history requires SQLite 3.42 or newer.')
+        return self.secure_fts and not db.execute(
+            "SELECT 1 FROM terms_config WHERE k='secure-delete' AND v=1").fetchone()
 
     @contextmanager
     def connection(self):

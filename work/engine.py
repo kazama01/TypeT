@@ -41,9 +41,10 @@ def select_speech(name,model=None,*,ticket=None):
         return True
 
 def start_speech(preferred):
-    try:select_speech(preferred)
+    ticket=reserve_speech()
+    try:select_speech(preferred,ticket=ticket)
     except (OSError,RuntimeError,ValueError):
-        select_speech('small.en' if preferred=='base.en' else 'base.en')
+        select_speech('small.en' if preferred=='base.en' else 'base.en',ticket=ticket)
 
 VSR_VARIANT=re.compile(r'(?<!\w)(?:[pb][. -]*s[. -]*[lr]|v[. -]*s[. -]*l|the s[. -]*r|fierce art)(?!\w)',re.I)
 class CloudRevoked(Exception):pass

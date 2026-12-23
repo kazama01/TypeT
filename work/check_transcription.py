@@ -82,6 +82,27 @@ try:
     with patch.object(engine,'select_speech',side_effect=[FileNotFoundError(),None]) as select:
         engine.start_speech('base.en')
         assert [call.args[0] for call in select.call_args_list]==['base.en','small.en']
+        assert select.call_args_list[0].kwargs['ticket']==select.call_args_list[1].kwargs['ticket']
+    # A newer selection wins even if the original startup load fails late.
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    started,release=Event(),Event()
+    selected=object()
+    def slow_start(name):
+        if not started.is_set():
+            started.set()
+            assert release.wait(4)
+            raise FileNotFoundError()
+        return selected
+    with patch.object(engine,'speech_name',None),patch.object(engine,'whisper',None), \
+         patch.object(engine,'prepare_speech',side_effect=slow_start) as prepare,ThreadPoolExecutor(1) as pool:
+        startup=pool.submit(engine.start_speech,'base.en')
+        try:
+            assert started.wait(3)
+            assert engine.select_speech('base.en')
+        finally:release.set()
+        startup.result(4)
+        assert engine.speech_name=='base.en' and engine.whisper is selected and prepare.call_count==2
     other='base.en' if engine.speech_name=='small.en' else 'small.en'
     original=ms.FILE.read_bytes()
     with patch.object(engine,'prepare_speech',side_effect=FileNotFoundError):

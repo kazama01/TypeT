@@ -866,7 +866,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             update('Unexpected command skipped.');return
         if 'command' in a:
             try:
-                operation,confirm=actions.interpret(a['command'],text)
+                operation,confirm=actions.interpret(a['command'],text,web_mode=search_mode)
                 kind,arg=operation
                 if kind in actions.ROUTES:
                     if confirm:

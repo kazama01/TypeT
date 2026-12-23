@@ -119,7 +119,20 @@ def check(path,version):
     assert len(Memory(path).turns(store.chat))==1
 
 
+def check_busy_startup(path):
+    first=Memory(path)
+    answer=dict(ja='test',en='test')
+    first.save(first.chat,'saved before startup',answer)
+    with first.connection() as writer:
+        writer.execute('BEGIN IMMEDIATE')
+        second=Memory(path)
+        assert second.chat==first.chat
+        assert second.turns(second.chat)[0]['user']=='saved before startup'
+    second.save(second.chat,'saved after startup',answer)
+    assert first.turns(first.chat)[-1]['user']=='saved after startup'
+
 with TemporaryDirectory() as tmp:
+    check_busy_startup(Path(tmp)/'busy.db')
     check_selection(Path(tmp)/'race.db')
     check_concurrent_repair(Path(tmp)/'repair.db')
     check_snapshot(Path(tmp)/'snapshot.db')
