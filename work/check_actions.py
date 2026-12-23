@@ -109,6 +109,15 @@ def verify_editor():
         user.IsChild.return_value=True
         assert actions.insert(target,'sample',lambda:False) is False
         user.SendMessageTimeoutW.assert_not_called()
+        from contextlib import contextmanager
+        with patch.object(actions,'focus_snapshot',return_value=target) as focus:
+            @contextmanager
+            def switch_tab():
+                focus.return_value=(1,3,44)
+                yield
+            with patch.dict(actions.output_commits,{'type':switch_tab()}):
+                assert actions.insert(target,'sample') is False
+            user.SendMessageTimeoutW.assert_not_called()
         user.SendMessageTimeoutW.return_value=0
         assert actions.insert(target,'sample') is None
         user.SendMessageTimeoutW.assert_called_once()
@@ -142,6 +151,8 @@ def refused_clipboard(failure):
     # Exercise real WinRT text staging, with a synthetic clipboard owner.
     old=Image.new('RGB',(4,4),'blue')
     clipboard=Mock(content=old)
+    def overwrite(value):clipboard.content=value
+    clipboard.set_content.side_effect=overwrite
     clipboard.set_content_with_options.return_value=False
     if failure:clipboard.set_content_with_options.side_effect=OSError('busy')
     def attempt(text):
@@ -149,6 +160,7 @@ def refused_clipboard(failure):
             try:publish_text(text)
             finally:
                 clipboard.set_content_with_options.assert_called_once()
+                clipboard.set_content.assert_not_called()
                 clipboard.clear.assert_not_called()
                 clipboard.flush.assert_not_called()
                 assert clipboard.content is old
@@ -180,10 +192,14 @@ def reply(data,image=None,on_text=None):
     return engine.render_reply([dict(ja='こんにちは。',en='Open Rider',delivery='calm')],on_text)
 engine.reply=reply;sd.play=lambda *args:None
 messagebox.askyesno=Mock(return_value=False)
-def run(q):
-    pet.entryvar.set(q);pet.send_text();pump(.08)
-    # The model result and action are delivered on separate Tk event ticks.
-    if busy and status['text']=='Thinking…':pump(.08)
+def run(q,until=None):
+    pet.entryvar.set(q);pet.send_text()
+    deadline=time.monotonic()+2
+    ready=until or (lambda:not busy or status['text']!='Thinking…')
+    while True:
+        pump(.02)
+        if ready():return
+        assert time.monotonic()<deadline,(q,status['text'])
 try:
     w=preferences()
     tabs=next(c for c in widgets(w) if isinstance(c,ms.ttk.Notebook))
@@ -332,7 +348,7 @@ try:
         assert resume_intent.wait(3)
         return dict(command=proposal_for('open','rider',question))
     with patch.object(engine,'reply',delayed_intent),patch.object(actions,'launch') as launch:
-        run(question)
+        run(question,started.is_set)
         assert started.is_set() and busy
         before=prefs
         save_preferences(replace(before,permissions={**before.permissions,'open':'Blocked'}))
@@ -360,6 +376,15 @@ try:
             assert 'Could not copy' in status['text'] and field.get()=='Copy that to my clipboard'
             assert not busy and all(str(w['state'])=='normal' for w in (field,send,mic,clear))
     copied.reset_mock()
+    def replace_reply(*args,**kwargs):
+        global last_reply
+        last_reply='Replacement'
+        return True
+    with patch.object(messagebox,'askyesno',replace_reply),patch.object(action_ui,'copy_text') as publish:
+        last_reply='Reviewed'
+        action_ui.dispatch(globals(),('copy',''),confirm=True)
+        publish.assert_called_once_with('Reviewed')
+        last_reply='Sample reply'
     # Ordinary messages should not collect the window under the pointer.
     with patch.object(action_ui,'pointer_target') as snapshot:
         run('Copy that to my clipboard')
@@ -696,7 +721,7 @@ time.sleep(30)"""
         return base/name
     gate.clear();started.clear()
     with patch.object(actions,'folder',slow_folder):
-        run('Add a note private')
+        run('Add a note private',started.is_set)
         assert started.is_set() and busy
         change_mode('note','Blocked');gate.set();idle()
         assert 'cancelled' in status['text']
@@ -781,7 +806,7 @@ time.sleep(30)"""
     for expire_first in (False,True):
         gate.clear();started.clear()
         with patch.object(actions,'SEARCH_SECONDS',.32),patch.object(actions,'search',slow_search):
-            run('Find files named Notes')
+            run('Find files named Notes',started.is_set)
             assert started.is_set() and busy
             chat_epoch+=1
             update('Replacement search busy',True)
@@ -792,7 +817,7 @@ time.sleep(30)"""
             update('Ready')
     gate.clear();started.clear()
     with patch.object(actions,'search',slow_search):
-        run('Find files named Notes')
+        run('Find files named Notes',started.is_set)
         assert started.is_set() and busy
         change_mode('find','Blocked');gate.set();idle()
         assert 'cancelled' in status['text'] and not app.grab_current()
@@ -804,7 +829,7 @@ time.sleep(30)"""
     for revoke in (False,True):
         gate.clear();started.clear()
         with patch.object(actions,'folder',slow_folder),patch.object(actions,'SEARCH_SECONDS',.35),patch.object(actions.isolated,'spawn') as child:
-            run('Find files named Notes')
+            run('Find files named Notes',started.is_set)
             assert started.is_set()
             if revoke:change_mode('find','Blocked')
             else:idle()
@@ -815,14 +840,22 @@ time.sleep(30)"""
         prefs=original
     # Simulate enumeration stuck in a system call, even past the soft deadline.
     spawn=actions.isolated.spawn
+    helpers=[]
     def stuck_child(argv,**kwargs):
-        return spawn([argv[0],'-I','-S','-c','import time; time.sleep(30)'],**kwargs)
-    with patch.object(actions,'SEARCH_SECONDS',.25),patch.object(actions.isolated,'spawn',stuck_child):
+        proc=spawn([argv[0],'-I','-S','-c','import time; time.sleep(30)'],**kwargs)
+        helpers.append(proc)
+        return proc
+    with patch.object(actions,'SEARCH_SECONDS',1),patch.object(actions.isolated,'spawn',stuck_child):
         start=time.monotonic()
-        try:actions.search('Notes')
-        except TimeoutError:pass
-        else:raise AssertionError('Blocked search should be terminated')
-        assert time.monotonic()-start<3
+        try:
+            try:actions.search('Notes')
+            except TimeoutError:pass
+            else:raise AssertionError('Blocked search should be terminated')
+            assert time.monotonic()-start<3
+            assert len(helpers)==1 and helpers[0].poll() is not None
+        finally:
+            for proc in helpers:
+                if proc.poll() is None:proc.kill();proc.wait(timeout=2)
     for fail in (False,True):
         gate=threading.Event()
         released=threading.Event()
@@ -1147,15 +1180,34 @@ time.sleep(30)"""
         assert threading.get_ident()!=threading.main_thread().ident
         started.set();gate.wait(3)
         return name
-    with patch.object(actions,'discover_app',delayed_launch):
+    completed_handoff=threading.Event()
+    original_worker=worker
+    def track_handoff(fn,done,*args,**kwargs):
+        if kwargs.get('cue')!='work':return original_worker(fn,done,*args,**kwargs)
+        def complete(result):
+            done(result)
+            completed_handoff.set()
+        return original_worker(fn,complete,*args,**kwargs)
+    with patch.object(actions,'discover_app',delayed_launch),patch.object(sys.modules[__name__],'worker',track_handoff):
         for revoke in ('copy','open',None):
             prefs=original
             gate.clear();started.clear()
-            run(task);assert started.is_set()
+            completed_handoff.clear()
+            run(task,started.is_set);assert started.is_set()
             if revoke:change_mode(revoke,'Blocked')
-            else:chat_epoch+=1
-            gate.set();idle()
-            assert 'cancelled' in status['text']
+            else:
+                chat_epoch+=1
+                update('Replacement busy',True)
+            gate.set()
+            if revoke:
+                idle()
+                assert 'cancelled' in status['text']
+            else:
+                deadline=time.monotonic()+3
+                while not completed_handoff.is_set() and time.monotonic()<deadline:pump(.02)
+                assert completed_handoff.is_set()
+                assert busy and status['text']=='Replacement busy' and str(send['state'])=='disabled'
+                update('Ready')
             root.clipboard_clear.assert_not_called()
             copied.assert_not_called()
     save_preferences(replace(prefs,permissions=actions.defaults()))

@@ -12,10 +12,10 @@ LOAD_SECONDS=45
 DECODE_SECONDS=60
 
 class WhisperModel:
-    def __init__(self,folder,**options):
+    def __init__(self,folder,*,startup_stop=None,**options):
         self.config=[folder,options]
         self.proc=None
-        self._start(threading.Event())
+        self._start(startup_stop or threading.Event())
 
     def _start(self,stop):
         command=[sys._base_executable,'-I','-S',str(Path(__file__).resolve()),
@@ -27,7 +27,7 @@ class WhisperModel:
         deadline=time.monotonic()+LOAD_SECONDS
         proc=guarded.launch_until(create,stop,deadline,_launch)
         if proc is None:raise RuntimeError('Speech model load cancelled')
-        try:guarded.resume(proc)
+        try:guarded.resume(proc,stop)
         except BaseException:
             # resume closes the job on failure.
             proc.wait(timeout=2)

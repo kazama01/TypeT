@@ -373,8 +373,14 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False,s
     ask=confirm or mode is action_policy.Decision.ASK
     # Modal dialogs pump Tk events. A different chat may now own the input
     # lock, or the original permission may have been revoked while waiting.
+    def owns_input():
+        return g['chat_epoch']==epoch[0] and g['foreground_cancel'] is cancel
+    def owned(callback):
+        def deliver(result):
+            if owns_input():callback(result)
+        return deliver
     def still_current():
-        if g['chat_epoch']!=epoch[0]:return False
+        if not owns_input():return False
         if not cancel.is_set() and authorized(g,epoch,required,ask):return True
         update('Command cancelled · Permissions changed')
         return False
@@ -388,7 +394,8 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False,s
         except ValueError:
             update(f"Invalid search term · Use up to {actions.LIMITS[kind]} printable characters.")
             return
-    if kind=='copy' and not g['last_reply']:
+    reply=g['last_reply'] if kind=='copy' else None
+    if kind=='copy' and not reply:
         update('There is no reply to copy in this chat.');return
     attached=g['shot'] if kind=='save' and save_preview else None
     details={
@@ -431,6 +438,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False,s
             def write():
                 try:return actions.save_image(im,allowed) if allowed() else None
                 except actions.CaptureCleanupError as exc:return exc
+            @owned
             def saved(path):
                 if isinstance(path,actions.CaptureCleanupError):update(str(path))
                 elif path is None:cancelled()
@@ -440,6 +448,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False,s
             save_png(attached);return
         update('Capturing the primary screen…',True)
         windows=[pet.chat,pet.pet] if floating else [root]
+        @owned
         def captured(im):
             if not allowed():cancelled();return
             if kind=='save':
@@ -454,6 +463,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False,s
         title='Skydive' if key=='skydive' else key
         update('Opening '+title+'…',True)
         error='Could not open '+title+'.'
+        @owned
         def prepared(plan):
             if plan is None or not allowed():cancelled();return
             if kind=='handoff':
@@ -462,6 +472,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False,s
                     update('Could not copy the task. Skydive was not opened.');return
             failure='Task copied · Could not open Skydive. Open it and paste with Ctrl+V.' if kind=='handoff' else error
             g['worker'](lambda:actions.launch(plan,allowed),launched,failure)
+        @owned
         def launched(name):
             if name is None:
                 if kind=='handoff':update('Task copied · Launch cancelled')
@@ -474,7 +485,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False,s
         actions.volume(arg)
         finish('Volume '+arg)
     elif kind=='copy':
-        try:copy_text(g['last_reply'])
+        try:copy_text(reply)
         except (ImportError,OSError,ValueError,RuntimeError):
             update('Could not copy the reply. Check the clipboard and retry.');return
         finish('Copied the last English reply')
@@ -539,6 +550,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False,s
         try:g['worker'](search,completed,cue='work')
         except RuntimeError:completed('Search unavailable.')
     elif kind=='note':
+        @owned
         def saved_note(path):
             if path is None:cancelled()
             else:finish('Added to Documents / Type T / Notes.txt')
@@ -548,11 +560,13 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False,s
         # from submission, the user must first approve the current control.
         _dispatch_click(g,ask or submitted_target is None,finish,cancel,submitted_target)
     elif kind=='type':
+        @owned
         def inserted(sent):
             if sent is None:update('Edit outcome unknown · Check Notepad before retrying.')
             elif sent:finish('Text sent to Notepad')
             elif not allowed():cancelled()
             else:update('No active Notepad editor · Cancelled')
+        @owned
         def countdown(n):
             if not allowed():
                 g['typing_timer']=None

@@ -139,6 +139,7 @@ try:
             assert 'cleanup' in liveinfo['text']
     started=threading.Event();interrupted=threading.Event();reaped=threading.Event()
     servers=[]
+    replacement=threading.Event()
     def spawn(*args,**kwargs):
         proc=Mock()
         proc.poll.return_value=None
@@ -152,6 +153,9 @@ try:
         return proc
     def request(self,path,*args,**kwargs):
         if path=='/health':return {'status':'ok'}
+        if len(servers)==2:
+            replacement.set()
+            return {'choices':[{'message':{'content':'replacement active'}}]}
         started.set()
         interrupted.wait(3)
         raise OSError('connection closed')
@@ -175,10 +179,15 @@ try:
         assert interrupted.is_set() and len(servers)==1 and live is None
         pump(.6)
         assert reaped.is_set() and stopping is None and str(livebtn['state'])=='normal'
-        toggle_live();pump(.18)
-        assert len(servers)==2 and servers[1][1]
-        if live:toggle_live()
-        pump(.8)
-        assert not gpu_session.locked()
+        toggle_live()
+        deadline=time.monotonic()+5
+        while not replacement.is_set() and live and time.monotonic()<deadline:pump(.04)
+        assert len(servers)==2 and servers[1][1] and replacement.is_set()
+        pump(.12)
+        assert live is not None and servers[1][0].poll() is None
+        toggle_live()
+        deadline=time.monotonic()+5
+        while stopping is not None and time.monotonic()<deadline:pump(.04)
+        assert servers[1][0].poll()==0 and not gpu_session.locked()
     print('PASS: Escape, hidden chat, mode switching, capture error, repeated sessions')
 finally:close()

@@ -287,10 +287,10 @@ def deliver(cli,prompt,image,fast,*,api_only=False,allow_screen=False,commands=F
         except Exception as exc:
             # SDK transport errors can wrap a rejection by the request hook.
             if isinstance(exc.__cause__,RequestCancelled):raise exc.__cause__
-            check_permission(grant)
             status=getattr(exc,'status_code',None)
             if status==408 or (isinstance(status,int) and 500<=status<600) or type(exc).__name__ in ('APIConnectionError','APITimeoutError'):
                 raise UncertainDelivery() from exc
+            check_permission(grant)
             if status not in (401,403,429):raise
         else:
             spending.log(result)

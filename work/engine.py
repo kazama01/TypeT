@@ -11,38 +11,44 @@ p=Path('voicevox_core')
 s=Synthesizer(Onnxruntime.load_once(filename=str(next(p.rglob('*.dll')).resolve())),OpenJtalk(str(next(p.rglob('sys.dic')).parent)),acceleration_mode="CPU",cpu_num_threads=2)
 with VoiceModelFile.open(str(next(p.rglob('11.vvm')))) as m: s.load_voice_model(m)
 speech_lock=threading.Lock()
-speech_generation=0
+speech_generation=threading.Event()
 def reserve_speech():
     global speech_generation
     with speech_lock:
-        speech_generation+=1
+        speech_generation.set()
+        speech_generation=threading.Event()
         return speech_generation
 
 whisper=None
+_model_users={}
 speech_name=None
-def prepare_speech(name):
+def prepare_speech(name,*,ticket=None):
     if name=='small.en':
         folder=root/'speech-small.en'
     elif name=='base.en':
         folder=next((f.parent for f in (root/'speech').rglob('vocabulary.txt') if (f.parent/'model.bin').is_file()),root/'localmodel')
     else:raise ValueError('Unknown speech model')
     if not (folder/'model.bin').is_file():raise FileNotFoundError(name)
-    return WhisperModel(str(folder),device='cpu',compute_type='int8',cpu_threads=4,local_files_only=True)
+    return WhisperModel(str(folder),startup_stop=ticket,device='cpu',compute_type='int8',cpu_threads=4,local_files_only=True)
 
 def select_speech(name,model=None,*,ticket=None):
     global whisper,speech_name
     if ticket is None:ticket=reserve_speech()
     with speech_lock:
-        if ticket!=speech_generation:return False
+        if ticket is not speech_generation or ticket.is_set():return False
         if name==speech_name:return True
-    if model is None:model=prepare_speech(name)
+    if model is None:model=prepare_speech(name,ticket=ticket)
     with speech_lock:
-        if ticket!=speech_generation:return False
+        if ticket is not speech_generation or ticket.is_set():return False
+        previous=whisper
         whisper,speech_name=model,name
-        return True
+        retire=previous is not model and id(previous) not in _model_users
+    if retire and hasattr(previous,'close'):previous.close()
+    return True
 
-def start_speech(preferred):
+def start_speech(preferred,*,closing=None):
     ticket=reserve_speech()
+    if closing is not None and closing.is_set():return
     try:select_speech(preferred,ticket=ticket)
     except (OSError,RuntimeError,ValueError):
         select_speech('small.en' if preferred=='base.en' else 'base.en',ticket=ticket)
@@ -192,7 +198,21 @@ def recognize(buf,prefs,cloud_allowed=None,token=None):
     return None if token.is_set() else result
 
 def _recognize(buf,prefs,cloud_allowed,token):
-    with speech_lock:model,source=whisper,speech_name
+    # Keep the selected decoder available through cloud fallback. Retire it
+    # after its final user, even if traceback frames still reference it.
+    with speech_lock:
+        model,source=whisper,speech_name
+        key=id(model)
+        _model_users[key]=_model_users.get(key,0)+1
+    try:return _decode_recording(buf,prefs,cloud_allowed,token,model,source)
+    finally:
+        with speech_lock:
+            _model_users[key]-=1
+            retire=not _model_users[key] and model is not whisper
+            if not _model_users[key]:del _model_users[key]
+        if retire and hasattr(model,'close'):model.close()
+
+def _decode_recording(buf,prefs,cloud_allowed,token,model,source):
     if prefs.cloud_voice:
         try:
             key=routing.configured_key()

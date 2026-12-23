@@ -3,12 +3,34 @@ from child_env import child_env
 import os,sys,subprocess,time,threading,queue
 from pathlib import Path
 
+def claim_mixer():
+    # One helper owns the baseline for this Windows session. A competing
+    # helper retries on its next tick after the owner restores the mixer.
+    import ctypes as ct
+    from ctypes import wintypes as w
+    from _winapi import CloseHandle
+    kernel=ct.WinDLL('kernel32',use_last_error=True)
+    create=kernel.CreateMutexW
+    create.argtypes=[ct.c_void_p,w.BOOL,w.LPCWSTR]
+    create.restype=w.HANDLE
+    ct.set_last_error(0)
+    handle=create(None,False,r'Local\TypeT.AudioDucking.v1')
+    if not handle:return None
+    if ct.get_last_error()==183: # ERROR_ALREADY_EXISTS
+        CloseHandle(handle)
+        return None
+    return handle
+
 class Mixer:
     def __init__(self,pid):
         self.pid=pid
         self.saved={}
+        self.owner=None
 
     def lower(self,sessions,percent):
+        if self.owner is None:
+            self.owner=claim_mixer()
+            if self.owner is None:return
         for session in sessions:
             try:
                 if session.ProcessId==self.pid or session.State!=1:continue
@@ -29,6 +51,10 @@ class Mixer:
                 if abs(v.GetMasterVolume()-level)<.0001:v.SetMasterVolume(before,None)
             except Exception:continue
         self.saved.clear()
+        if self.owner is not None:
+            from _winapi import CloseHandle
+            CloseHandle(self.owner)
+            self.owner=None
 
 def sessions():
     from pycaw.utils import AudioUtilities,AudioSession,IAudioSessionControl2

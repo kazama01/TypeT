@@ -280,9 +280,15 @@ def dialog(g):
         sync()
     populate(g['prefs'])
     if enabled.get() and not g['hotkey'].active:error.config(text='Shortcut unavailable. Choose another or retry Save.')
-    pending=None
+    pending=retry_id=None
+    def cancel_retry(event):
+        nonlocal retry_id
+        if event.widget is win and retry_id is not None:
+            win.after_cancel(retry_id)
+            retry_id=None
+    win.bind('<Destroy>',cancel_retry,add='+')
     def save():
-        nonlocal pending
+        nonlocal pending,retry_id
         waiting,remaining=pending or (None,80)
         pending=None
         try:
@@ -312,9 +318,11 @@ def dialog(g):
             save_button.config(state='disabled')
             pending=(new,remaining-1)
             def retry():
+                nonlocal retry_id
+                retry_id=None
                 save_button.config(state='normal')
                 save_button.invoke()
-            win.after(50,retry)
+            retry_id=win.after(50,retry)
             return
         try:g['save_preferences'](new)
         except ValueError as e:error.config(text=str(e));return

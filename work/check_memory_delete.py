@@ -157,6 +157,22 @@ def check_busy_startup(path):
     assert first.turns(first.chat)[-1]['user']=='saved after startup'
 
 with TemporaryDirectory() as tmp:
+    guarded=Memory(Path(tmp)/'guarded.db')
+    revoked=Event()
+    def authorize():
+        if revoked.is_set():raise PermissionError()
+    with ThreadPoolExecutor(1) as pool:
+        with guarded.connection() as reader:
+            reader.execute('BEGIN')
+            reader.execute('SELECT * FROM turns').fetchall()
+            job=pool.submit(guarded.save,guarded.chat,'synthetic',dict(en='test',ja='test'),check=authorize)
+            from concurrent.futures import wait
+            assert not wait([job],timeout=.15).done
+            revoked.set()
+        assert isinstance(job.exception(timeout=4),PermissionError)
+    assert not guarded.turns(guarded.chat)
+    with guarded.connection() as reader:assert not reader.execute('SELECT * FROM terms').fetchall()
+
     check_busy_startup(Path(tmp)/'busy.db')
     check_selection(Path(tmp)/'race.db')
     check_concurrent_repair(Path(tmp)/'repair.db')

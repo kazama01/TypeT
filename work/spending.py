@@ -66,3 +66,20 @@ def web_calls(count=0):
             return db.execute("""SELECT coalesce(sum(calls),0),
                 coalesce(sum(CASE WHEN day=date('now','localtime') THEN calls END),0) FROM web_usage""").fetchone()
     except (sqlite3.Error,OSError):return None
+
+def mark_unresolved():
+    """Keep only a timestamp. Never infer a charge or retry a request."""
+    try:
+        path.parent.mkdir(exist_ok=True,parents=True)
+        with closing(sqlite3.connect(path,timeout=.2)) as db,db:
+            db.execute('CREATE TABLE IF NOT EXISTS shutdown_warning(id INTEGER PRIMARY KEY, stamp TEXT)')
+            db.execute("INSERT OR REPLACE INTO shutdown_warning VALUES(1,datetime('now','localtime'))")
+    except (OSError,sqlite3.Error):changes.put(None)
+
+def last_unresolved():
+    if not path.is_file():return None
+    try:
+        with closing(sqlite3.connect(path,timeout=.2)) as db:
+            row=db.execute('SELECT stamp FROM shutdown_warning WHERE id=1').fetchone()
+            return row[0] if row else None
+    except sqlite3.Error:return None

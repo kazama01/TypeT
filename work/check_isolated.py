@@ -26,6 +26,9 @@ for op,script in [('inspect',blocked),('capture',request+blocked),('click',reque
     if op=='capture':
         with fixture(request+"print('[1,1]',flush=True);sys.stdout.buffer.write(b'abc')"):
             assert isolated.run(op,[],time.monotonic()+2,begin=lambda:True).tobytes()==b'abc'
+    elif op=='inspect':
+        with fixture("import sys;sys.stdin.buffer.readline();print('[1,2,3]')"):
+            assert isolated.run(op,[],time.monotonic()+2)==[1,2,3]
     else:
         approved=Mock(side_effect=lambda handoff:handoff() is None)
         with fixture(request+"print('true')"):
@@ -52,12 +55,47 @@ except isolated.Cancelled:pass
 else:raise AssertionError('Capture proceeded without approval')
 deny.assert_called_once()
 
-stop=threading.Event()
-with fixture(blocked),patch.object(actions,'folder',return_value=Path('.')):
+# A descendant holding an inherited pipe must not extend the deadline.
+descendant="""import subprocess,sys
+subprocess.Popen([sys.executable,'-I','-S','-c','import time; time.sleep(5)'],
+                 stdout=sys.stdout,stderr=sys.stderr)
+"""
+with fixture(descendant):
     start=time.monotonic()
-    threading.Timer(.35,stop.set).start()
-    assert actions.search('sample',start+8,lambda:not stop.is_set()) is None
-    assert time.monotonic()-start<2 and processes[-1].poll() is not None
+    try:isolated.run('inspect',[],start+.7)
+    except TimeoutError:pass
+    else:raise AssertionError('Inherited pipe kept helper alive')
+    assert time.monotonic()-start<2.5
+
+# A momentary stop still transfers ownership of a late child to cleanup.
+import guarded
+release=threading.Event()
+slot=threading.Lock()
+child=object()
+def pending():
+    assert release.wait(3)
+    return child
+with patch.object(guarded,'dispose') as dispose:
+    transient=Mock()
+    transient.is_set.side_effect=[False,True,False]
+    try:assert guarded.launch_until(pending,transient,time.monotonic()+2,slot) is None
+    finally:release.set()
+    assert slot.acquire(timeout=2)
+    slot.release()
+    dispose.assert_called_once_with(child)
+
+stop=threading.Event()
+with fixture(blocked) as start_search,patch.object(actions,'folder',return_value=Path('.')):
+    before=len(processes)
+    def cancel_after_spawn(*args,**kw):
+        child=start_search(*args,**kw)
+        stop.set()
+        return child
+    with patch.object(isolated,'spawn',cancel_after_spawn):
+        start=time.monotonic()
+        assert actions.search('sample',start+8,lambda:not stop.is_set()) is None
+    assert len(processes)==before+1 and stop.is_set()
+    assert time.monotonic()-start<2 and processes[before].poll() is not None
 
 with socket.socket() as listener,fixture(blocked):
     listener.bind(('127.0.0.1',0));listener.listen();listener.settimeout(2)

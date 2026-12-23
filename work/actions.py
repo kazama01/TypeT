@@ -486,8 +486,8 @@ def insert(target,text,allowed=None):
     value=ct.create_unicode_buffer(text)
     result=ct.c_size_t()
     # A timed-out editor can still apply EM_REPLACESEL. Never retry.
-    if focus_snapshot()!=target:return False
     with output_commits['type']:
+        if focus_snapshot()!=target:return False
         if 'type' in output_pending or (allowed is not None and not allowed()):return False
         if user.SendMessageTimeoutW(target[1],0xC2,1,ct.addressof(value),2,1000,ct.byref(result)):return True
     return None

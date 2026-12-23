@@ -44,6 +44,15 @@ def click(w,text):
     pump(.12)
 try:
     w=preferences();pump()
+    with patch.object(ms.MicKey,'cleanup_pending',return_value=True),patch.object(ms,'apply') as apply:
+        next(c for c in widgets(w) if isinstance(c,tk.Checkbutton) and c['text']=='Enable global shortcut').invoke()
+        next(c for c in widgets(w) if isinstance(c,tk.Button) and c['text']=='Save').invoke()
+        assert w.winfo_exists()
+        timers=set(app.tk.call('after','info'))
+        w.destroy()
+        assert timers-set(app.tk.call('after','info'))
+        pump(.12);apply.assert_not_called()
+    w=preferences();pump()
     print('settings',w.winfo_geometry(),w.winfo_screenwidth(),w.winfo_screenheight())
     assert w.grab_current()==w
     for c in widgets(w):

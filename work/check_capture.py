@@ -693,7 +693,8 @@ try:
             assert live.capture_after==float('inf')
             # A frame sampled during the prompt is delivered late by Tk.
             dialog_mark=fingerprint(frame,foreground=987)
-            app.after(1,lambda:received((live,frame,live.capture_after,dialog_mark)))
+            sampled=time.monotonic()
+            app.after(1,lambda:received((live,frame,sampled,dialog_mark)))
             app.after(90,lambda:received((live,frame,time.monotonic(),mark)))
             return True
         with patch.object(messagebox,'askyesno',side_effect=approve_dialog):

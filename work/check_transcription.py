@@ -13,11 +13,13 @@ def submit(*,auto_sent):
     assert auto_sent
     sent.append(field.get())
 def change(name):
+    previous=engine.whisper
     win=preferences()
     radio=next(w for w in widgets(win) if isinstance(w,tk.Radiobutton) and w['value']==name)
     radio.invoke();click(win,'Save')
     idle()
     assert ms.load().speech_model==name==engine.speech_name
+    if previous is not engine.whisper:assert previous.proc is None
 def say(text):
     engine.whisper=SimpleNamespace(transcribe=lambda *a,**k:([SimpleNamespace(text=text)],None))
     field.delete(0,'end');record();record();idle();pump()
@@ -60,8 +62,13 @@ def verify_cloud():
         for exc,reason in ((TypeError(),'settings'),(TimeoutError(),'temporarily'),(conflict,'temporarily')):
             buf.seek(0,2)
             async def failed(*,model,file,timeout,prompt=None):raise exc
-            api.create=failed
+            api.create=AsyncMock(side_effect=failed)
+            local.reset_mock()
+            routing.spending.audio_writes.submit.reset_mock()
             text,source=engine.recognize(buf,cloud)
+            api.create.assert_awaited_once()
+            local.assert_called_once()
+            routing.spending.audio_writes.submit.assert_not_called()
             assert text=='local' and reason in source and buf.tell()==0
             local.assert_called_with(buf,cloud.vocabulary,engine.whisper,ANY)
     def fake_model(name):
@@ -78,6 +85,35 @@ def verify_cloud():
         assert recognized=='first' and 'Local fallback' in source
         assert engine.recognize(buf,replace(cloud,cloud_voice=False))==('second','base.en')
 try:
+    for failure in ('stop','close'):
+        for cancel in (True,False):
+            record()
+            with patch.object(stream,failure,side_effect=OSError('lost device')),patch.object(engine,'recognize') as recognize:
+                record(cancel=cancel)
+                assert stream is None and not busy and str(field['state'])=='normal'
+                recognize.assert_not_called()
+    original_prefs=prefs
+    for phase in ('record','decode'):
+        prefs=replace(original_prefs,auto_send=False)
+        field.delete(0,'end')
+        with patch.object(engine,'recognize',return_value=('Review me','local')):
+            record()
+            if phase=='record':prefs=replace(prefs,auto_send=True)
+            record()
+            prefs=replace(prefs,auto_send=True)
+            idle()
+        assert not sent and field.get()=='Review me',phase
+    field.delete(0,'end')
+    save_preferences(replace(original_prefs,auto_send=True))
+    with patch.object(engine,'recognize',return_value=('Keep this draft','local')):
+        record();record()
+        # Tk has not consumed the transcription completion yet.
+        save_preferences(replace(prefs,auto_send=False))
+        save_preferences(replace(prefs,auto_send=True))
+        idle()
+        assert not sent and field.get()=='Keep this draft'
+    field.delete(0,'end')
+    save_preferences(original_prefs)
     verify_cloud()
     print('Starting model',engine.speech_name)
     from unittest.mock import patch
@@ -90,10 +126,10 @@ try:
     from threading import Event
     started,release=Event(),Event()
     selected=object()
-    def slow_start(name):
+    def slow_start(name,*,ticket):
         if not started.is_set():
             started.set()
-            assert release.wait(4)
+            assert release.wait(4) and ticket.is_set()
             raise FileNotFoundError()
         return selected
     with patch.object(engine,'speech_name',None),patch.object(engine,'whisper',None), \
