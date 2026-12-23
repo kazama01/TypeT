@@ -63,5 +63,32 @@ try:
         confirm.return_value=True
         pet.entryvar.set('I already activated it, so you should be able to see on my screen.');pet.send_text();idle()
         assert calls[-1][1]==(600,400) and grab.call_count==1
+    stop()
+    # Reopen the same disposable store under an exclusive writer. Shorten
+    # SQLite's busy timeout to exercise a real retry without a long sleep.
+    path=memory.path
+    previous=memory.chat
+    # After deletion, ensure_chat() intentionally preserves the other
+    # window's startup choice until this window explicitly selects a chat.
+    memory.select(previous)
+    original_connect=sqlite3.connect
+    attempts=[]
+    def connect(*args,**kwargs):
+        attempts.append(threading.get_ident())
+        return original_connect(*args,**dict(kwargs,timeout=.05))
+    ticks=[]
+    with memory.connection() as writer:
+        writer.execute('BEGIN EXCLUSIVE')
+        with patch.object(sqlite3,'connect',connect):
+            update('Opening history',True)
+            worker(load_history,loaded)
+            app.after(30,lambda:ticks.append(True))
+            pump(.55)
+            assert ticks and busy and len(attempts)>=2
+            assert threading.main_thread().ident not in attempts
+    idle()
+    assert memory.path==path and memory.chat==previous and last_reply=='Test'
+    pet.entryvar.set('After unlocking');pet.send_text();idle()
+    assert Memory(path).turns(previous)[-1]['user']=='After unlocking'
     print('PASS: idle API mock, local backup, draft safety, reply context, settings, screen permission and synthetic image')
 finally:close()

@@ -248,10 +248,39 @@ try:
             messagebox.askyesno.reset_mock()
             run(question);idle()
             assert not actions.launch.called
-    # New phrasing need not be taught to a local grammar.
+    # Force wrong model proposals under Automatic. Unrelated words outside
+    # the evidence must not authorize their targets or direction.
+    applications='Open Notepad. Tell me what Calculator does.'
+    sound='Turn the volume down while I catch up on email.'
+    for name,target,text,quote in [
+            ('open','calculator',applications,'Open Notepad'),
+            ('open','calculator',applications,applications),
+            ('volume','up',sound,'Turn the volume down'),
+            ('volume','up',sound,sound),
+            ('volume','down','Should I turn the volume up or down?','turn the volume up or down'),
+            ('save','','Take a look at my screen','Take a look at my screen')]:
+        proposal=dict(action=name,argument=target,intent='direct',evidence=quote)
+        assert actions.interpret(proposal,text)[1]
+        with patch.object(engine,'reply',return_value=dict(command=proposal)), \
+             patch.object(messagebox,'askyesno',return_value=False) as prompt, \
+             patch.object(action_ui,'capture_hidden') as capture:
+            run(text);idle()
+            prompt.assert_called_once()
+            capture.assert_not_called()
+            actions.launch.assert_not_called()
+            actions.volume.assert_not_called()
+    for name,target,text,quote in [
+            ('open','notepad',applications,'Open Notepad'),
+            ('open','chrome','Launch Google Chrome','Launch Google Chrome'),
+            ('volume','down',sound,'Turn the volume down'),
+            ('save','','Take a screenshot','Take a screenshot')]:
+        proposal=dict(action=name,argument=target,intent='direct',evidence=quote)
+        assert actions.interpret(proposal,text)==((name,target),False)
+    # Unusual phrasing remains usable. Automatic requires the target too.
     question='Rider would be perfect for this. Fire it up, please.'
+    assert actions.interpret(dict(action='open',argument='rider',intent='direct',evidence='Fire it up'),question)[1]
     with patch.object(engine,'reply',return_value=dict(command=dict(action='open',argument='rider',
-              intent='direct',evidence='Fire it up'))),patch.object(actions,'launch') as launch:
+              intent='direct',evidence=question))),patch.object(actions,'launch') as launch:
         run(question);idle()
         launch.assert_called_once_with('rider',ANY)
     # A result must not survive permission revocation, even after re-enabling.
@@ -260,7 +289,7 @@ try:
     def delayed_intent(data,on_text):
         started.set()
         assert resume_intent.wait(3)
-        return dict(command=dict(action='open',argument='rider',intent='direct',evidence='Fire it up'))
+        return dict(command=dict(action='open',argument='rider',intent='direct',evidence=question))
     with patch.object(engine,'reply',delayed_intent),patch.object(actions,'launch') as launch:
         run(question)
         assert started.is_set() and busy
@@ -734,7 +763,11 @@ time.sleep(30)"""
     assert prefs.permissions['look']=='Automatic'
     with patch.object(action_ui,'capture_hidden') as capture,patch.object(engine,'reply') as cloud, \
          patch.object(messagebox,'askyesno',return_value=True) as prompt:
-        for request in ("Look at my screen and don't send it to GPT",
+        restricted="Look at my screen but don't give the image to any other service"
+        for request in (restricted,
+                        'Read my screen without disclosing it to another provider',
+                        'Read my screen, but ask me before sending the image',
+                        "Look at my screen and don't send it to GPT",
                         'Look at my screen using only the local model',
                         'Look at my screen using exclusively my local OCR',
                         "Look at my screen but don't upload it",
@@ -785,6 +818,9 @@ time.sleep(30)"""
             assert status['text']==actions.SCREEN_SKIPPED and not busy
             assert field.get()==request
         # A model-requested capture must obey the same restriction.
+        ui=dict(globals(),submit=Mock())
+        action_ui.dispatch(ui,('look',restricted))
+        ui['submit'].assert_not_called()
         action_ui.dispatch(globals(),('look','Look at my screen using only the local model'))
         action_ui.dispatch(globals(),('look','Read this window. Do not send anything.'))
         action_ui.dispatch(globals(),('look',"I don't want the image to go outside my computer"))
@@ -805,6 +841,7 @@ time.sleep(30)"""
         cloud.assert_not_called()
         assert not sent
     assert not actions.screen_opt_out('Look at my screen and explain why there is no signal')
+    assert not actions.screen_opt_out("Look at my screen but don't give me advice")
     with patch.object(action_ui,'capture_hidden') as capture:
         run("Look at my screen and don't change anything")
         capture.assert_called_once()

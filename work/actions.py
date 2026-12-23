@@ -70,12 +70,21 @@ def screen_opt_out(message):
     # Bind a refusal to the following transfer or destination. A server,
     # website or upload mentioned before "is not responding" is diagnostic.
     refusal=r'(?:off|out of|away from|nowhere|no|not|never|nothing|without|avoid|skip|stop|disable|refuse|refrain|cannot|forbid|prohibit|prevent|don t)'
-    transfer=(r'(?:send(?:ing)?|sent|uploads?|uploading|uploaded|shar(?:e|ed|ing)|transmit(?:ting|ted)?|'
+    # Include disclosure to recipients even when neither "upload" nor a
+    # particular provider is mentioned. "Don't give me advice" is unrelated.
+    disclosure=(r'(?:disclos(?:e|ed|ing|ure)|reveal(?:ed|ing)?|distribut(?:e|ed|ing|ion)|'
+                r'(?:giv(?:e|en|ing)|show(?:n|ing)?|pass(?:ed|ing)?|hand(?:ed|ing)?) '
+                r'(?:\w+ ){0,4}(?:it|this|images?|pictures?|screens?|screenshots?|contents?|data|access|copies|copy))')
+    transfer=(rf'(?:{disclosure}|send(?:ing)?|sent|uploads?|uploading|uploaded|shar(?:e|ed|ing)|transmit(?:ting|ted)?|'
               r'transfer(?:ring|red)?|pass(?:ing)? (?:it|this|the image) along|put (?:it|this|the image) anywhere|'
               r'forward(?:ing|ed)?|post(?:ing|ed)?|publish(?:ing|ed)?|leaves?|leaving|captur(?:e|ing)|screenshots?)')
     destination=(r'(?:cloud|on ?line|web|websites?|www|internet|net|public(?:ly)?|third part(?:y|ies)|'
                  r'(?:chat ?)?gpt|open ?ai|api|social media|data centers?|networks?|platforms?|storage|'
-                 r'servers?|the wire|external(?:ly)?|remote(?:ly)?)')
+                 r'servers?|(?:other|external|online|outside|third party) services?|'
+                 r'the wire|external(?:ly)?|remote(?:ly)?)')
+    if re.search(rf'\b(?:ask|permission|approval|consent|confirm) (?:\w+ ){{0,3}}before '
+                 rf'(?:\w+ ){{0,3}}(?:{transfer}|{destination})\b',words):
+        return True
     return bool(re.search(rf'\b{refusal} (?:(?!but |because |why )\w+ ){{0,8}}(?:{transfer}|{destination})\b',words)
                 or re.search(rf'\b(?:{transfer}|{destination}(?: processing)?) (?:is |are )?(?:forbidden|prohibited|not allowed|disabled|off limits)\b',words))
 
@@ -109,6 +118,10 @@ ACTION_CUES={
     'web':r'web|online|internet|google|browse|look (?:it |this )?up|sources',
 }
 
+def mentioned_apps(text):
+    return {ALIASES.get(key,key) for key in APPS.keys()|ALIASES.keys()
+            if re.search(r'(?<!\w)'+re.escape(key)+r'(?!\w)',text,re.I)}
+
 def needs_confirmation(name,arg,evidence,original,web_mode):
     if re.search(r"\b(?:never|avoid|not|unless|instead of|if|without|no|dont|stop)\b|n['’]t\b",original,re.I):
         return True
@@ -120,11 +133,18 @@ def needs_confirmation(name,arg,evidence,original,web_mode):
         return True
     if not re.search(rf'\b(?:{ACTION_CUES[name]})\b',evidence,re.I):
         return True
+    if name=='open':
+        return mentioned_apps(evidence)!={arg}
     if name=='volume':
-        direction='up|louder|increase|raise' if arg=='up' else 'down|quieter|decrease|lower|reduce'
-        return not re.search(rf'\b(?:{direction})\b',original,re.I)
+        directions={'up':r'up|louder|increase|raise','down':r'down|quieter|decrease|lower|reduce'}
+        matches={key for key,words in directions.items() if re.search(rf'\b(?:{words})\b',evidence,re.I)}
+        return matches!={arg}
     if name=='save':
-        return not re.search(r'\b(?:save|take|grab|capture|snap|keep)\b',evidence,re.I)
+        # A request to inspect the screen does not imply permission to keep a PNG.
+        return not re.search(r'\b(?:(?:take|grab|save|capture|snap|keep) (?:a |the |this |my )?'
+                             r'(?:screen ?shot|snapshot|screen capture)|'
+                             r'(?:save|capture) (?:my |the |this |current ){0,2}(?:screen|desktop|display))\b',
+                             evidence,re.I)
     return False
 
 def operation(name,arg):
@@ -161,10 +181,7 @@ def interpret(args,original,*,web_mode='Keyword only'):
         raise ValueError('Missing current instruction')
     name,arg=operation(args['action'],args['argument'])
     if name in LIMITS and arg not in original:raise ValueError('Changed payload')
-    if name=='open':
-        names=[arg,*[alias for alias,key in ALIASES.items() if key==arg]]
-        if not any(re.search(r'(?<!\w)'+re.escape(key)+r'(?!\w)',original,re.I) for key in names):
-            raise ValueError('Unrequested app')
+    if name=='open' and arg not in mentioned_apps(original):raise ValueError('Unrequested app')
     if name in ('astra','handoff'):
         target=r'\bastra\b' if name=='astra' else r'\bsky\s?dive\b'
         if not re.search(target,original,re.I):raise ValueError('Missing named destination')

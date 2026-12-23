@@ -29,11 +29,8 @@ ctypes.windll.user32.SetProcessDPIAware()
 app=tk.Tk()
 app.title('Type T  •  Luna')
 storage_warning='Storage unavailable. This session is in memory only.'
-try:memory=Memory()
-except IncompatibleHistory as error:
-    memory=None
-    storage_warning=f'{error} This session is in memory only.'
-except (OSError,sqlite3.Error):memory=None
+memory=None
+closing=threading.Event()
 app.iconbitmap('type.ico')
 bg='#fcfaf7'; ink='#382b2c'; clay='#974731'; soft='#efe6df'
 app.configure(bg=bg)
@@ -450,6 +447,24 @@ def poll():
     except queue.Empty:pass
     finally:app.after(40,poll)
 acknowledgments={}
+def load_history():
+    """Open and read the startup selection on the worker, including lock retries."""
+    deadline=time.monotonic()+12
+    while not closing.is_set():
+        try:
+            memory=Memory()
+            return memory,memory.turns(memory.chat,1),None
+        except IncompatibleHistory as error:
+            return None,[],f'{error} This session is in memory only.'
+        except sqlite3.OperationalError as error:
+            code=getattr(error,'sqlite_errorcode',0) & 0xff
+            if code not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):break
+            if time.monotonic()>=deadline:
+                return None,[],'History is locked. This session is in memory only.'
+            closing.wait(.2)
+        except (OSError,sqlite3.Error):break
+    return None,[],storage_warning
+
 def load():
     global engine,sd,np
     if prefs.background_volume<100:
@@ -459,8 +474,14 @@ def load():
     import acknowledgments as cues
     acknowledgments.update(cues.load(engine.render_reply))
     engine.start_speech(prefs.speech_model)
-def loaded(_):
-    restore()
+    events.put((lambda text:update(text,True),'Opening chat history…'))
+    return load_history()
+def loaded(result):
+    global memory,storage_warning
+    memory,last,warning=result
+    if warning:storage_warning=warning
+    restore(last)
+    if warning:return
     if settings_warnings:update(settings_warnings[0])
     elif engine.speech_name!=prefs.speech_model:update(f'{prefs.speech_model} unavailable · Using {engine.speech_name}')
 speech=None
@@ -591,9 +612,9 @@ def drain_outputs(deferred=False):
                 actions.output_pending.discard(key)
         if output_changes:app.after_idle(drain_outputs,True)
 
-def restore():
-    change_outputs(actions.output_commits,restore_chat)
-def restore_chat():
+def restore(last=None):
+    change_outputs(actions.output_commits,lambda:restore_chat(last))
+def restore_chat(last=None):
     global audio,chat_epoch,astra_notes,astra_next,last_reply
     global idle_context
     idle_context=None
@@ -610,9 +631,10 @@ def restore_chat():
     ja.config(text='何か気になることがありますか？');preview(None)
     if memory is None:
         update(storage_warning);return
-    try:last=memory.turns(memory.chat,1)
-    except sqlite3.Error:
-        update('Cannot load this chat. Check local storage.');return
+    if last is None:
+        try:last=memory.turns(memory.chat,1)
+        except sqlite3.Error:
+            update('Cannot load this chat. Check local storage.');return
     if last:
         a=last[0]
         last_reply=a['en']
@@ -1108,6 +1130,7 @@ def escape(event=None):
     return 'break'
 def close():
     global idle_ticket
+    closing.set()
     idle_ticket+=1
     if recognition_cancel is not None:engine.cancel_transcription(recognition_cancel)
     duck.close()
