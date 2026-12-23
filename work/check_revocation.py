@@ -90,6 +90,79 @@ def test_voice_transport():
             local.assert_called_once()
             assert field.get()=='local transcript'
 
+def test_voice_cancel_in_transport():
+    import asyncio,httpx2,openai
+    entered=threading.Event()
+    cancelled=threading.Event()
+    closed=threading.Event()
+    consumed=[]
+    class WaitingTransport(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self,request):
+            entered.set()
+            try:await asyncio.sleep(4)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            consumed.append(await request.aread())
+            return httpx2.Response(200,json={'text':'unexpected'})
+        async def aclose(self):closed.set()
+    def offline(**options):
+        return httpx2.AsyncClient(transport=WaitingTransport(),**options)
+    shared=replace(prefs,cloud_voice=True,auto_send=False)
+    save_preferences(shared)
+    with patch.object(routing,'configured_key',return_value='test-only'), \
+         patch.object(openai,'DefaultAsyncHttpxClient',offline), \
+         patch.object(engine,'transcribe',return_value='cancelled locally') as local:
+        field.delete(0,'end');record();record()
+        assert entered.wait(3)
+        save_preferences(replace(shared,cloud_voice=False))
+        save_preferences(shared)
+        assert cancelled.wait(1) and closed.wait(1)
+        idle()
+        assert not consumed and field.get()=='cancelled locally'
+        assert 'permission changed' in last_recognizer
+        local.assert_called_once()
+        field.delete(0,'end')
+
+def test_voice_executor_deadline():
+    import asyncio
+    from contextlib import asynccontextmanager
+    started=threading.Event()
+    release=threading.Event()
+    cancelled=threading.Event()
+    async def create(**kwargs):
+        def lookup():
+            started.set()
+            release.wait(5)
+        try:await asyncio.to_thread(lookup)
+        except asyncio.CancelledError:cancelled.set()
+        return SimpleNamespace(text='late result')
+    @asynccontextmanager
+    async def client(key,check):
+        yield SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=create)))
+    shared=replace(prefs,cloud_voice=True,cloud_vocabulary=False,auto_send=False)
+    save_preferences(shared)
+    with patch.object(routing,'configured_key',return_value='test-only'), \
+         patch.object(routing,'transcription_client',client), \
+         patch.object(engine,'TRANSCRIPTION_SECONDS',.45), \
+         patch.object(engine,'transcribe',return_value='local once') as local:
+        field.delete(0,'end')
+        start=time.monotonic()
+        record();record()
+        try:
+            assert started.wait(1)
+            request=engine._active_cloud
+            idle()
+            assert .4<=time.monotonic()-start<1.6
+            assert cancelled.wait(.5) and not request.done.is_set()
+            assert field.get()=='local once' and 'temporarily' in last_recognizer
+        finally:release.set()
+        assert request.done.wait(2)
+        pump(.2)
+        local.assert_called_once()
+        assert field.get()=='local once'
+        field.delete(0,'end')
+
 def test_voice_deadline():
     global submit
     from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
@@ -177,6 +250,8 @@ try:
     test_models()
     test_microphone()
     test_voice_transport()
+    test_voice_cancel_in_transport()
+    test_voice_executor_deadline()
     test_voice_deadline()
     test_images()
     print('PASS: newest model wins, revoked audio, vocabulary and screen requests stayed local')

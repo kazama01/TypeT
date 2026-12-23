@@ -1,5 +1,5 @@
 import io,json,subprocess,os,sys,threading,base64,shutil,re,webbrowser,urllib.request
-import asyncio,inspect
+import asyncio,inspect,time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 root=Path(__file__).resolve().parent
@@ -41,16 +41,39 @@ VSR_VARIANT=re.compile(r'(?<!\w)(?:[pb][. -]*s[. -]*[lr]|v[. -]*s[. -]*l|the s[.
 class CloudRevoked(Exception):pass
 
 TRANSCRIPTION_SECONDS=8
-async def cloud_transcription(key,recording,keywords,allowed):
-    loop=asyncio.get_running_loop()
-    deadline=loop.time()+TRANSCRIPTION_SECONDS
-    def check():
-        if allowed is not None and not allowed():raise CloudRevoked()
-        if loop.time()>=deadline:raise TimeoutError()
-    # A per-read timeout alone allows an endless trickle of response bytes.
-    # Cancel the request and finish closing the client before local fallback.
-    async with asyncio.timeout_at(deadline):
-        async with routing.transcription_client(key,check) as client:
+_cloud_lock=threading.Lock()
+_active_cloud=None
+
+def cancel_transcription():
+    with _cloud_lock:request=_active_cloud
+    if request is not None:request.cancel()
+
+class CloudRequest:
+    def __init__(self,allowed):
+        self.allowed=allowed
+        self.deadline=time.monotonic()+TRANSCRIPTION_SECONDS
+        self.cancelled=threading.Event()
+        self.done=threading.Event()
+        self.task=None
+        self.error=None
+
+    def check(self):
+        if self.allowed is not None and not self.allowed():raise CloudRevoked()
+        if time.monotonic()>=self.deadline:raise TimeoutError()
+        if self.cancelled.is_set():raise CloudRevoked()
+
+    def cancel(self):
+        if self.cancelled.is_set():return
+        self.cancelled.set()
+        task=self.task
+        if task is not None:
+            try:task.get_loop().call_soon_threadsafe(task.cancel)
+            except RuntimeError:pass  # The worker already closed its loop.
+
+    async def send(self,key,recording,keywords):
+        self.task=asyncio.current_task()
+        self.check()
+        async with routing.transcription_client(key,self.check) as client:
             create=client.audio.transcriptions.create
             hints={}
             if keywords:
@@ -58,10 +81,43 @@ async def cloud_transcription(key,recording,keywords,allowed):
                 if 'keywords' in params:hints['keywords']=keywords
                 elif 'prompt' in params:hints['prompt']=', '.join(keywords)
                 else:raise TypeError('Transcription vocabulary unsupported')
-            check()
+            self.check()
             result=await create(model='gpt-transcribe',file=recording,timeout=TRANSCRIPTION_SECONDS,**hints)
-            check()
+            self.check()
             return result
+
+    def run(self,key,recording,keywords):
+        global _active_cloud
+        try:self.result=asyncio.run(self.send(key,recording,keywords))
+        except asyncio.CancelledError:self.error=CloudRevoked()
+        except Exception as exc:self.error=exc
+        finally:
+            self.task=None
+            with _cloud_lock:_active_cloud=None
+            self.done.set()
+
+    def transcribe(self,key,recording,keywords):
+        global _active_cloud
+        # asyncio.run may wait for a cancelled DNS lookup during shutdown.
+        # Only one worker may own that cleanup. Never queue another upload.
+        self.check()
+        with _cloud_lock:
+            if _active_cloud is not None:raise TimeoutError('Previous transcription still closing')
+            _active_cloud=self
+            try:threading.Thread(target=self.run,args=(key,recording,keywords),daemon=True).start()
+            except RuntimeError:
+                _active_cloud=None
+                raise OSError('Cannot start transcription')
+        try:
+            while not self.done.is_set():
+                self.check()
+                self.done.wait(min(.025,max(0,self.deadline-time.monotonic())))
+            self.check()
+        except (CloudRevoked,TimeoutError):
+            self.cancel()
+            raise
+        if self.error is not None:raise self.error
+        return self.result
 
 def recognize(buf,prefs,cloud_allowed=None):
     with speech_lock:model,source=whisper,speech_name
@@ -73,7 +129,7 @@ def recognize(buf,prefs,cloud_allowed=None):
             keywords=[s.strip() for s in vocabulary.split(',') if s.strip()]
             if 'VSR' in keywords:keywords=list(dict.fromkeys(keywords+['BSR','PSL']))
             recording=('voice.wav',buf.getvalue(),'audio/wav')
-            result=asyncio.run(cloud_transcription(key,recording,keywords,cloud_allowed))
+            result=CloudRequest(cloud_allowed).transcribe(key,recording,keywords)
         except Exception as exc:
             code=getattr(exc,'status_code',None)
             # The SDK wraps errors from request hooks as APIConnectionError.

@@ -1082,6 +1082,7 @@ def apply_preferences(new):
         if prefs.permissions.get(key)!=new.permissions.get(key):permission_generation[key]+=1
     if (prefs.cloud_voice,prefs.cloud_vocabulary,prefs.vocabulary)!=(new.cloud_voice,new.cloud_vocabulary,new.vocabulary):
         cloud_generation+=1
+        engine.cancel_transcription()
     prefs=new
     restart_idle()
     if live is not None and rescale:
