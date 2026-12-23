@@ -227,8 +227,10 @@ def _dispatch_click(g,ask,finish):
             owner=pet.chat if pet and pet.active else root
             prompt=('Activate this control once?\n\n'
                     f'{target[4][-1][:80]} in {target[3][:80]} at {point}')
-            if not owner.winfo_viewable() or not messagebox.askyesno(
-                    'Type T · Click at pointer',prompt,parent=owner,default='no'):
+            approved=owner.winfo_viewable() and messagebox.askyesno(
+                    'Type T · Click at pointer',prompt,parent=owner,default='no')
+            if g['chat_epoch']!=epoch[0]:return
+            if not approved:
                 update('Click cancelled');return
         try:root.after(180,perform,target,confirm)
         except tk.TclError:update('Control unavailable · Click cancelled')
@@ -272,8 +274,17 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
         return
     g['stop']()
     update('Checking desktop command…',True)
+    ask=confirm or mode=='Ask first'
+    # Modal dialogs pump Tk events. A different chat may now own the input
+    # lock, or the original permission may have been revoked while waiting.
+    def still_current():
+        if g['chat_epoch']!=epoch[0]:return False
+        if authorized(g,epoch,required,ask):return True
+        update('Command cancelled · Permissions changed')
+        return False
     if kind=='find' and not arg:
         arg=(simpledialog.askstring('Type T · Local search','Part of the filename',parent=owner) or '').strip()
+        if not still_current():return
         if not arg:update('Search cancelled.');return
     if kind=='copy' and not g['last_reply']:
         update('There is no reply to copy in this chat.');return
@@ -288,9 +299,10 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
         'note':'Append a line to Documents / Type T / Notes.txt.',
     }
     prompt=details.get(kind,label)+('\n\n'+arg if arg else '')
-    ask=confirm or mode=='Ask first'
-    if kind!='click' and ask and not messagebox.askyesno('Type T · '+label,prompt,parent=owner,default='no'):
-        update('Cancelled · Nothing sent');return
+    if kind!='click' and ask:
+        approved=messagebox.askyesno('Type T · '+label,prompt,parent=owner,default='no')
+        if not still_current():return
+        if not approved:update('Cancelled · Nothing sent');return
     def allowed():
         return authorized(g,epoch,required,ask)
     def cancelled():

@@ -512,6 +512,32 @@ time.sleep(30)"""
         finally:
             app.tk.call('ttk::combobox::Unpost',dropdown)
             dropdown.destroy()
+    # Simulate the nested Tk event loop inside each modal. A result for A
+    # must not start a second dialog or touch B's controls, even on cancel.
+    def switch_during_dialog(answer):
+        def modal(*args,**kwargs):
+            switched=tk.BooleanVar(app,False)
+            def replace_chat():
+                global chat_epoch
+                chat_epoch+=1
+                update('Replacement sending',True)
+                switched.set(True)
+            app.after(0,replace_chat)
+            app.wait_variable(switched)
+            return answer
+        return modal
+    change_mode('find','Ask first')
+    for filename,answer in ((True,None),(True,'Notes'),(False,False),(False,True)):
+        with patch.object(action_ui.simpledialog,'askstring',side_effect=switch_during_dialog(answer)) as ask_name, \
+             patch.object(messagebox,'askyesno',side_effect=switch_during_dialog(answer)) as approval, \
+             patch.object(actions,'search') as search:
+            action_ui.dispatch(globals(),('find','' if filename else 'Notes'))
+            assert ask_name.call_count==int(filename) and approval.call_count==int(not filename)
+            assert busy and status['text']=='Replacement sending'
+            assert all(str(w['state'])=='disabled' for w in (field,send,mic,clear))
+            search.assert_not_called()
+            update('Ready')
+    prefs=original
     def slow_search(arg,deadline,allowed):
         started.set();gate.wait(3)
         return [base/'private.txt'],False
@@ -652,6 +678,10 @@ time.sleep(30)"""
     with patch.object(action_ui,'capture_hidden') as capture,patch.object(engine,'reply') as cloud, \
          patch.object(messagebox,'askyesno',return_value=True) as prompt:
         for request in ("Look at my screen and don't send it to GPT",
+                        'Look at my screen and do everything on this machine',
+                        'Look at my screen and make sure it stays local',
+                        'Read my screen and ensure all data remains private',
+                        'Check my screen and handle everything on my laptop',
                         'Look at my screen and process it entirely on my computer',
                         'Look at my screen and process it on my computer, not remotely',
                         'Read my screen and analyze it exclusively on this machine',
@@ -699,6 +729,8 @@ time.sleep(30)"""
         action_ui.dispatch(globals(),('look',"I don't want the image to go outside my computer"))
         preview(fake)
         for request in ('Keep it on this device. No uploads.', 'Describe it off‑line.',
+                        'Make sure this remains local.',
+                        'Do everything on this machine.',
                         'I do not want this going anywhere else.',
                         'Make sure the image doesn’t go off my computer.',
                         'Keep it off the web.',
@@ -719,6 +751,7 @@ time.sleep(30)"""
     assert not actions.screen_opt_out("Explain how to turn off my computer")
     assert not actions.screen_opt_out("I don't want the app to crash")
     assert not actions.screen_opt_out('Explain this web page')
+    assert not actions.screen_opt_out('Do you see the error on this machine?')
     for command in ('Type in Notepad','Add a note'):
         for suffix,value in [(' ::1','::1'),(' :coffee:',':coffee:'),(', ,item',',item'),
                              (': text','text'),(':text','text'),('::value',':value')]:

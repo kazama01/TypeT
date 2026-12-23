@@ -34,18 +34,22 @@ def screen_opt_out(message):
     # Hyphens and speech pauses normalize to spaces. A location restriction
     # may precede or follow the device, independent of the requested action.
     if re.search(r'\b(?:off ?line|locally|on device|(?:use|using) (?:the |my )?local '
-                 r'(?:vision|ocr|model|processing)|keep (?:\w+ ){0,4}(?:private|local|here))\b',words):
+                 r'(?:vision|ocr|model|processing))\b',words):
         return True
     device=r'(?:my |this |the |our )?(?:own |local )?(?:pc|computer|device|machine|laptop|desktop|workstation)'
-    location=rf'(?:on {device}|local(?: (?:vision|processing|ocr|model))?)'
+    on_device=rf'(?:on|within|inside) {device}'
+    location=rf'(?:{on_device}|local(?: (?:vision|processing|ocr|model))?)'
     limit=r'(?:only|solely|exclusively|strictly|entirely|fully|wholly|completely|purely|just)'
-    # A specified processing location is a restriction even without "only".
-    if re.search(rf'\b(?:process|processing|processed|analy[sz]e|analy[sz]ed|run ocr|do (?:it|this)) '
-                 rf'(?:\w+ ){{0,4}}(?:on|within|inside) {device}\b',words):
+    # Apply both the place of processing and where the data must stay,
+    # regardless of whether the request uses an imperative or a statement.
+    processing=(r'(?:process(?:ing|ed)?|analy[sz](?:e|ed|ing)|run ocr|'
+                r'(?:do|handle|run|perform) (?:it|this|that|everything|all|the analysis|the processing))')
+    if re.search(rf'\b{processing} (?:\w+ ){{0,4}}{on_device}\b',words):
+        return True
+    if re.search(rf'\b(?:keep|kept|stays?|remains?) (?:\w+ ){{0,4}}(?:{on_device}|private|local|here)\b',words):
         return True
     if re.search(rf'\b(?:{limit} {location}|{location} {limit}|{location} (?:and )?nowhere else|'
-                 rf'(?:keep|stays?|remains?) (?:\w+ ){{0,4}}(?:on|inside|within) {device}|'
-                 rf'{limit} (?:process|analyze|analyse|run|use|read) (?:\w+ ){{0,4}}on {device})\b',words):
+                 rf'{limit} (?:run|use|read) (?:\w+ ){{0,4}}{on_device})\b',words):
         return True
     # Withholding consent does not require an imperative or a named service.
     # Leave ordinary observations ("I don't understand this error") alone.
