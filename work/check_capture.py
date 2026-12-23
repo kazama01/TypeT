@@ -48,11 +48,43 @@ try:
     with patch.object(actions,'folder',revoke),patch.object(actions.tempfile,'NamedTemporaryFile') as create:
         assert actions.save_image(Image.new('RGB',(8,8)),allowed) is None
         create.assert_not_called()
-    with patch.object(Path,'rename',side_effect=PermissionError):
+    assert not list(directory.iterdir())
+    # Pause just before the final commit. Even restoring the old permission
+    # cannot resurrect a save whose permission generation has expired.
+    original=prefs
+    epoch=action_ui.generation(globals(),('save',))
+    commit=actions.capture_commit
+    waiting=threading.Event()
+    resume=threading.Event()
+    results=[]
+    updates=[]
+    class Gate:
+        def __enter__(self):
+            if threading.current_thread() is not threading.main_thread():
+                waiting.set()
+                assert resume.wait(4)
+            else:updates.append(True)
+            commit.acquire()
+        def __exit__(self,*exc):commit.release()
+    def publish():
+        allowed=lambda:action_ui.authorized(globals(),epoch,('save',),True)
+        results.append(actions.save_image(Image.new('RGB',(8,8)),allowed))
+    with patch.object(actions,'capture_commit',Gate()):
+        thread=threading.Thread(target=publish)
+        thread.start()
+        assert waiting.wait(3) and list(directory.iterdir())
+        save_preferences(replace(original,permissions={**original.permissions,'save':'Blocked'}))
+        save_preferences(original)
+        resume.set();thread.join(3)
+    assert len(updates)==2 and results==[None] and not list(directory.iterdir())
+    def check_rename(*args):
+        assert commit.locked()
+        raise PermissionError()
+    with patch.object(Path,'rename',check_rename):
         try:actions.save_image(Image.new('RGB',(8,8)))
         except PermissionError:pass
         else:raise AssertionError('Publication should fail')
-    assert not list(directory.iterdir())
+    assert not commit.locked() and not list(directory.iterdir())
     other=tk.Toplevel(app)
     caret=tk.Entry(other);caret.pack()
     pump()

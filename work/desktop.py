@@ -541,7 +541,7 @@ def restore():
     web_sources.clear()
     astra_next=False
     route_info.set('')
-    chat_epoch+=1
+    with actions.capture_commit:chat_epoch+=1
     astra_notes=''
     footer.config(text=mic_hint+'   ·   /astra   ·   VOICEVOX:ナースロボ＿タイプＴ',cursor='')
     voice_label.config(text='Voice  ·  Automatic')
@@ -1032,11 +1032,12 @@ def save_preferences(new):
         duck.stop()
         duck.start(new.background_volume,max(0,speech.duration+speech.started-time.perf_counter()))
     rescale=new.live_scale!=prefs.live_scale or new.enlarge_text!=prefs.enlarge_text
-    for key in permission_generation:
-        if prefs.permissions.get(key)!=new.permissions.get(key):permission_generation[key]+=1
-    if (prefs.cloud_voice,prefs.cloud_vocabulary,prefs.vocabulary)!=(new.cloud_voice,new.cloud_vocabulary,new.vocabulary):
-        cloud_generation+=1
-    prefs=new
+    with actions.capture_commit:
+        for key in permission_generation:
+            if prefs.permissions.get(key)!=new.permissions.get(key):permission_generation[key]+=1
+        if (prefs.cloud_voice,prefs.cloud_vocabulary,prefs.vocabulary)!=(new.cloud_voice,new.cloud_vocabulary,new.vocabulary):
+            cloud_generation+=1
+        prefs=new
     restart_idle()
     if live is not None and rescale:
         live.since=time.monotonic()

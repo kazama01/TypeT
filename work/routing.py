@@ -1,5 +1,6 @@
 """Explicit, single-turn Astra routing. Never pass API credentials to the Codex process."""
 from child_env import child_env
+from contextvars import ContextVar
 import base64,json,re,subprocess,threading,tempfile
 from pathlib import Path
 from dotenv import dotenv_values
@@ -54,12 +55,20 @@ def investigate(cli,data,image):
 
 _client=None
 _lock=threading.Lock()
+# The SDK client is shared by concurrent workers. Only the current request
+# inherits its recording's consent check, including redirects and retries.
+before_send=ContextVar('before_send',default=None)
+def _check_request(request):
+    check=before_send.get()
+    if check is not None:check()
+
 def api_client(key):
     global _client
     with _lock:
         if _client is None or _client.api_key!=key:
-            from openai import OpenAI
-            _client=OpenAI(api_key=key,base_url='https://api.openai.com/v1',timeout=25,max_retries=0)
+            from openai import OpenAI,DefaultHttpxClient
+            http=DefaultHttpxClient(event_hooks={'request':[_check_request]})
+            _client=OpenAI(api_key=key,base_url='https://api.openai.com/v1',timeout=25,max_retries=0,http_client=http)
         return _client
 
 SCREEN_TOOL=dict(type='function',name='request_current_screen',strict=True,

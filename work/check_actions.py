@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+import psutil
 exec(Path('check_preferences.py').read_text(encoding='utf8').split('try:\n    w=preferences')[0])
 from unittest.mock import ANY,Mock,patch
 from PIL import Image
@@ -248,17 +249,26 @@ try:
     processes=[]
     popen=actions.subprocess.Popen
     def slow_discovery(command,**kwargs):
-        proc=popen([sys._base_executable,'-I','-S','-c','import time;time.sleep(30)'],**kwargs)
+        script="""import subprocess,sys,time
+subprocess.Popen([sys.executable,'-I','-S','-c','import time;time.sleep(30)'],stdout=sys.stdout)
+time.sleep(30)"""
+        proc=popen([sys._base_executable,'-I','-S','-c',script],**kwargs)
         processes.append(proc)
         return proc
     launches=actions.launch.call_count
     with patch.object(actions,'discover_app',real_discover),patch.object(actions.subprocess,'Popen',slow_discovery):
         run('Open Skydive')
-        assert busy and processes and processes[0].poll() is None
+        deadline=time.monotonic()+3
+        while time.monotonic()<deadline:
+            children=psutil.Process(processes[0].pid).children() if processes else []
+            if children:break
+            pump(.04)
+        assert busy and children and processes[0].poll() is None
         revoked=time.monotonic()
         change_mode('open','Blocked')
         idle()
         assert time.monotonic()-revoked<2 and processes[0].poll() is not None
+        assert not any(child.is_running() for child in children)
         assert actions.launch.call_count==launches and 'cancelled' in status['text']
     prefs=original
     def before_invoke(p,t,confirmed,begin):

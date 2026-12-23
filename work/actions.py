@@ -1,7 +1,7 @@
 """Explicit Type T desktop commands. Only parse the current user input."""
 import ctypes as ct
 from ctypes import wintypes as w
-import datetime,io,json,os,re,subprocess,sys,tempfile,time,winreg
+import datetime,io,json,os,re,subprocess,sys,tempfile,threading,time,winreg
 from pathlib import Path
 from child_env import child_env
 import isolated
@@ -120,6 +120,8 @@ def check_directory(directory):
     if directory.is_symlink() or directory.is_junction():
         raise OSError('Redirected Type T output folder')
 
+capture_commit=threading.Lock()
+
 def save_image(image,allowed=None):
     if allowed is not None and not allowed():return None
     directory=output_directory('Pictures')
@@ -137,9 +139,10 @@ def save_image(image,allowed=None):
             f.write(encoded.getbuffer())
         # Windows rename is atomic and refuses to overwrite an existing capture.
         check_directory(directory)
-        if allowed is not None and not allowed():return None
-        temporary.rename(path)
-        temporary=None
+        with capture_commit:
+            if allowed is not None and not allowed():return None
+            temporary.rename(path)
+            temporary=None
     finally:
         if temporary is not None:temporary.unlink(missing_ok=True)
     return path
@@ -192,23 +195,33 @@ def trusted_app(name,app):
     return app.get('AppID') in APP_IDS[name]
 
 def _start_apps(command,allowed,env):
+    from local_vision import guard_helper,stop_probe_job
     if not allowed():return None
     deadline=time.monotonic()+12
-    with subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW,env=env) as proc:
+    # Suspend until the whole process tree is in a kill-on-close job. A
+    # descendant can inherit stdout, so never depend on pipe EOF to finish.
+    with tempfile.TemporaryFile() as output:
+        proc=subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=output,
+                              stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW|4,env=env)
+        job=None
         try:
+            job=guard_helper(proc)
             while allowed():
                 remaining=deadline-time.monotonic()
                 if remaining<=0:raise TimeoutError()
-                try:result,_=proc.communicate(timeout=min(.08,remaining))
+                try:code=proc.wait(timeout=min(.08,remaining))
                 except subprocess.TimeoutExpired:continue
                 if not allowed():return None
-                if proc.returncode:raise subprocess.CalledProcessError(proc.returncode,command)
-                return result
+                if code:raise subprocess.CalledProcessError(code,command)
+                output.seek(0)
+                return output.read()
         finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.communicate()
+            try:
+                if job:stop_probe_job(job,proc)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=1)
 
 def discover_app(name,allowed=lambda:True):
     # Never substitute user text into PowerShell or execute a user-supplied path.

@@ -52,6 +52,40 @@ def test_microphone():
             assert field.get()=='local transcript'
     field.delete(0,'end')
 
+def test_voice_transport():
+    import httpx2,openai
+    # Exercise the installed SDK with an offline transport, including a retry.
+    for attempt in (1,2):
+        shared=replace(prefs,cloud_voice=True,cloud_vocabulary=False,auto_send=False)
+        save_preferences(shared)
+        started=threading.Event()
+        resume=threading.Event()
+        requests=[]
+        def pause(request):
+            if len(requests)+1==attempt:
+                started.set()
+                assert resume.wait(4)
+        def send(request):
+            requests.append(request)
+            return httpx2.Response(503,json={'error':{'message':'retry'}})
+        def offline(**options):
+            options['event_hooks']['request'].insert(0,pause)
+            return httpx2.Client(transport=httpx2.MockTransport(send),**options)
+        with patch.object(routing,'configured_key',return_value='test-only'), \
+             patch.object(openai,'DefaultHttpxClient',offline),patch.object(routing,'_client',None), \
+             patch.object(engine,'transcribe',return_value='local transcript') as local:
+            client=routing.api_client('test-only')
+            client.max_retries=attempt-1
+            field.delete(0,'end');record();record()
+            assert started.wait(4)
+            save_preferences(replace(shared,cloud_voice=False))
+            save_preferences(shared)
+            resume.set();idle()
+            assert len(requests)==attempt-1
+            local.assert_called_once()
+            assert field.get()=='local transcript'
+            client.close()
+
 def test_images():
     for route in ('Luna','Astra','fallback'):
         enabled=replace(prefs,permissions={**prefs.permissions,'look':'Automatic'})
@@ -87,6 +121,7 @@ def test_images():
 try:
     test_models()
     test_microphone()
+    test_voice_transport()
     test_images()
     print('PASS: newest model wins, revoked audio, vocabulary and screen requests stayed local')
 finally:close()
