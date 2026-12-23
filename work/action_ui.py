@@ -31,6 +31,7 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     # Tk deiconify activates windows on Windows. Keep their mapping and Z order
     # intact so switching apps while the worker runs never redirects typing.
     root=g['app']
+    chat=g['chat_epoch']
     def toplevels(parent):
         for child in parent.winfo_children():
             if isinstance(child,tk.Toplevel):yield child
@@ -40,7 +41,7 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     timer=None
     changed=threading.Event()
     def can_grab():
-        return not changed.is_set() and allowed()
+        return g['chat_epoch']==chat and not changed.is_set() and allowed()
     def grab():
         try:
             if time.monotonic()>=deadline or not can_grab():return None
@@ -66,6 +67,9 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
                     except tk.TclError:failed=True
         finally:
             g['_capture_pending']='expired' if running else None
+        # The windows and capture slot are shared. The status, input lock and
+        # delivery callback belong exclusively to the initiating conversation.
+        if g['chat_epoch']!=chat:return
         if failed:
             g['update']('Screen capture cleanup failed · Nothing sent.')
             return

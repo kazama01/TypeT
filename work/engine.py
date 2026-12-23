@@ -45,6 +45,8 @@ TRANSCRIPTION_CLOSE_SECONDS=1
 _cloud_lock=threading.Lock()
 _active_cloud=None
 _recordings=set()
+_local_decode=threading.Lock()
+class LocalDecoderBusy(RuntimeError):pass
 
 def cancel_cloud_transcription():
     with _cloud_lock:request=_active_cloud
@@ -207,7 +209,11 @@ def _recognize(buf,prefs,cloud_allowed,token):
             source='Local fallback · No cloud speech detected'
         buf.seek(0)
     if token.is_set():return None
-    return transcribe(buf,prefs.vocabulary,model,token),source
+    # Cancellation cannot interrupt native inference. Retain ownership until
+    # the lazy segment iterator is closed, including on exceptions.
+    if not _local_decode.acquire(blocking=False):raise LocalDecoderBusy()
+    try:return transcribe(buf,prefs.vocabulary,model,token),source
+    finally:_local_decode.release()
 def transcribe(buf,vocabulary,model,token):
     hints=[word.strip() for word in vocabulary.split(',') if word.strip()]
     prompt=', '.join(hints).rstrip('.')+'.' if hints else None

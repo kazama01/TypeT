@@ -27,14 +27,21 @@ SCREEN_SKIPPED='Screen sharing skipped as requested · No screen data sent.'
 def screen_opt_out(message):
     """Check the user's original wording before any screen data leaves the PC."""
     words=re.sub(r"[\W_]+"," ",re.sub(r"['’]","",message.casefold())).strip()
+    # Normalize contractions before checking either a directive or a passive
+    # restriction ("make sure it isn't uploaded"). Also handle speech spacing.
+    words=re.sub(r'\b(is|are|was|were|has|have|had|does|did|would|could|might|need|should|must|do|ca|wo|sha)n ?t\b',
+                 r'\1 not',words)
     # Hyphens and speech pauses normalize to spaces. A location restriction
     # may precede or follow the device, independent of the requested action.
     if re.search(r'\b(?:off ?line|locally|on device|(?:use|using) (?:the |my )?local '
                  r'(?:vision|ocr|model|processing)|keep (?:\w+ ){0,4}(?:private|local|here))\b',words):
         return True
-    location=re.search(r'\b(?:local|pc|computer|device|machine|laptop|desktop|workstation)\b',words)
-    if location and re.search(r'\b(?:only|solely|exclusively|strictly|just on|nowhere else|'
-                              r'keep|stays?|remains?)\b',words):
+    device=r'(?:my |this |the |our )?(?:own |local )?(?:pc|computer|device|machine|laptop|desktop|workstation)'
+    location=rf'(?:on {device}|local(?: (?:vision|processing|ocr|model))?)'
+    limit=r'(?:only|solely|exclusively|strictly|just)'
+    if re.search(rf'\b(?:{limit} {location}|{location} {limit}|{location} (?:and )?nowhere else|'
+                 rf'(?:keep|stays?|remains?) (?:\w+ ){{0,4}}on {device}|'
+                 rf'{limit} (?:process|analyze|analyse|run|use|read) (?:\w+ ){{0,4}}on {device})\b',words):
         return True
     # An explicit prohibition takes priority even if the user names an
     # unfamiliar destination or uses an unexpected verb for sharing.
@@ -63,8 +70,8 @@ RULES=[
  ('find',r'(?:search (?:my )?files for|find (?:my |the )?files? (?:named |called )?)(.{1,120})'),
  ('find',r'(?:search|find) (?:my )?files'),
  ('click',r'click (?:that button|this button|here|there|at (?:the |my )?(?:pointer|cursor))'),
- ('type',r'type (?:in|into) notepad[,: ]+(.{1,500})'),
- ('note',r'(?:add|save|take) a note[,: ]+(.{1,500})'),
+ ('type',r'type (?:in|into) notepad[,: ] *(.{1,500})'),
+ ('note',r'(?:add|save|take) a note[,: ] *(.{1,500})'),
 ]
 APPS={
  'skydive':'Skydive',

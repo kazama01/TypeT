@@ -164,12 +164,16 @@ class Pet:
         self.paper.tag_lower('edge')
     def protect(self):
         active=self.g['live'] is not None
+        protected=True
         for win in (self.pet,self.chat):
             # Hidden windows may retain their capture exclusion when reopened.
             if active and not win.winfo_ismapped():continue
-            if not self.g['affinity'](0x11 if active else 0,win) and active:
-                self.g['end_live']('Stopped vision to keep the chat out of view.')
-                return
+            if not self.g['affinity'](0x11 if active else 0,win):
+                protected=False
+                if active:
+                    self.g['end_live']('Stopped vision to keep the chat out of view.')
+                    break
+        return protected
     def show(self):
         if self.g['capturing']():return
         if self.g['shot'] is not None:

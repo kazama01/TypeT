@@ -640,6 +640,9 @@ time.sleep(30)"""
     with patch.object(action_ui,'capture_hidden') as capture,patch.object(engine,'reply') as cloud, \
          patch.object(messagebox,'askyesno',return_value=True) as prompt:
         for request in ("Look at my screen and don't send it to GPT",
+                        "Look at my screen and make sure it isn't uploaded",
+                        "Look at my screen and make sure it isn’t uploaded",
+                        'Check my screen and ensure the images aren’t shared.',
                         'Look at my screen and keep it off the internet',
                         'Read my screen and keep it OFF the network!',
                         'Check my screen and leave it out of the cloud',
@@ -684,6 +687,21 @@ time.sleep(30)"""
     assert not actions.screen_opt_out('Read only the highlighted line')
     assert not actions.screen_opt_out("I don't understand the error on my screen")
     assert not actions.screen_opt_out('Explain this web page')
+    for command in ('Type in Notepad','Add a note'):
+        for suffix,value in [(' ::1','::1'),(' :coffee:',':coffee:'),(', ,item',',item'),
+                             (': text','text'),(':text','text'),('::value',':value')]:
+            assert actions.parse(command+suffix)[1]==value
+    change_mode('look','Ask first')
+    with patch.object(action_ui,'capture_hidden') as capture,patch.object(messagebox,'askyesno',return_value=False) as prompt:
+        for clause in ("make sure it isn't uploaded",'ensure it isn’t shared','make sure it wont be sent',
+                       'process it only on this computer','keep it on this machine'):
+            run('Look at my screen and '+clause)
+            assert status['text']==actions.SCREEN_SKIPPED
+        prompt.assert_not_called()
+        run('Look at my screen and only describe the desktop wallpaper')
+        prompt.assert_called_once()
+        capture.assert_not_called()
+    prefs=original
     for key,command in [('look','Look at my screen'),('save','Take a screenshot')]:
         with patch.object(action_ui,'_grab_image') as grab:
             run(command)
@@ -723,10 +741,20 @@ time.sleep(30)"""
         with patch.object(action_ui,'_grab_image',stalled),patch.object(actions,'save_image') as save:
             run(request);pump(.4)
             assert started.is_set() and busy
-            if mode:change_mode(kind,mode)
-            else:chat_epoch+=1
-            gate.set();idle()
-            assert 'cancelled' in status['text'] and not sent and not save.called
+            if mode:
+                change_mode(kind,mode)
+                gate.set();idle()
+                assert 'cancelled' in status['text']
+            else:
+                chat_epoch+=1
+                update('Replacement busy',True)
+                gate.set()
+                deadline=time.monotonic()+2
+                while capturing() and time.monotonic()<deadline:pump(.04)
+                assert not capturing() and not globals().get('_capture_pending')
+                assert busy and str(send['state'])=='disabled' and status['text']=='Replacement busy'
+                update('Ready')
+            assert not sent and not save.called
             assert [win.attributes('-alpha') for win in windows]==opacity
         prefs=original
     run('Look at my screen and open Rider');pump(.55);idle()

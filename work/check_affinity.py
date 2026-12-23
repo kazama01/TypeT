@@ -37,6 +37,22 @@ try:
     from unittest.mock import Mock,patch
     import local_vision
     import sys
+    real_affinity=affinity
+    for persistent in (False,True):
+        toggle_live();assert flag(app)==17
+        attempts=[]
+        def fail_clear(value,window=None):
+            if not value and window is None:
+                attempts.append(value)
+                if persistent or len(attempts)==1:return 0
+            return real_affinity(value,window)
+        with patch.object(sys.modules[__name__],'affinity',fail_clear):
+            end_live()
+        assert attempts==[0,0] and live is None
+        if persistent:
+            assert restore_pending and 'Could not restore' in liveinfo['text'] and flag(app)==17
+            end_live()
+        assert not restore_pending and flags()==(0,0,0)
     # Stop while Windows has created a suspended child, before launch returns
     # to the vision worker. Neither discovery nor inference should resume.
     vision_mode.set('RTX 5060')

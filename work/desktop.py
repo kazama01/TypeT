@@ -218,17 +218,27 @@ def affinity(flag,window=None):
     hwnd=user.GetAncestor(ctypes.c_void_p((window or app).winfo_id()),2)
     return user.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd),flag)
 
+restore_pending=False
 def end_live(reason=None):
-    global live,latest,scene,stopping
-    if live is None:return
-    token=live
-    token.set();live=None;latest=None;scene=None
-    token.visual=token.words=None
-    if getattr(token,'gpu_pending',False):stopping=token
-    mini.place_forget();mini.config(image='');mini.photo=None
-    affinity(0)
+    global live,latest,scene,stopping,restore_pending
+    if live is None and not restore_pending:return
+    if live is not None:
+        token=live
+        token.set();live=None;latest=None;scene=None
+        token.visual=token.words=None
+        if getattr(token,'gpu_pending',False):stopping=token
+        mini.place_forget();mini.config(image='');mini.photo=None
     companion=globals().get('pet')
-    if companion:companion.protect()
+    # Retry transient Windows failures without scheduling a late reset that
+    # could remove protection from a newly started session.
+    restore_pending=True
+    for _ in range(2):
+        restored=affinity(0)
+        if companion and not companion.protect():restored=False
+        if restored:
+            restore_pending=False
+            break
+    if restore_pending:reason='Vision stopped · Could not restore screenshot visibility. Restart Type T.'
     liveinfo.config(text=reason or hint,fg=ink,cursor='')
     sync_live()
 
@@ -943,6 +953,7 @@ def record(cancel=False):
             return engine.recognize(buf,recording_prefs,cloud_allowed,token)
         def listen():
             try:return decode()
+            except engine.LocalDecoderBusy as exc:return exc
             except Exception as exc:return type(exc).__name__
         def ready(result):
             global last_recognizer,recognition_cancel
@@ -950,6 +961,8 @@ def record(cancel=False):
             recognition_cancel=None
             if token.is_set() or result is None:
                 update('Transcription cancelled · No message sent');return
+            if isinstance(result,engine.LocalDecoderBusy):
+                update('Local transcription still busy · Try again shortly.');return
             if isinstance(result,str):
                 update('Could not understand the recording. ('+result+')');return
             t,last_recognizer=result

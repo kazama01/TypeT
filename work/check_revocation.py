@@ -200,6 +200,41 @@ def test_decoder_failure():
             else:assert result.exception(2) is failure
             assert token not in engine._recordings
 
+def test_local_admission():
+    import io
+    from concurrent.futures import ThreadPoolExecutor
+    local=replace(prefs,cloud_voice=False)
+    for phase in ('native','iteration','cleanup'):
+        token=threading.Event()
+        entered=threading.Event()
+        release=threading.Event()
+        def pause(where):
+            if phase==where:
+                entered.set()
+                assert release.wait(4)
+        def segments():
+            try:
+                pause('iteration')
+                yield SimpleNamespace(text='fresh')
+            finally:pause('cleanup')
+        def decode(*args,**kwargs):
+            pause('native')
+            return segments(),None
+        def recognize_once(cancel=None):
+            return engine.recognize(io.BytesIO(b'test'),local,token=cancel)
+        with patch.object(engine,'whisper') as model,ThreadPoolExecutor(max_workers=2) as pool:
+            model.transcribe.side_effect=decode
+            first=pool.submit(recognize_once,token)
+            try:
+                assert entered.wait(2)
+                engine.cancel_transcription(token)
+                for _ in range(3):
+                    assert isinstance(pool.submit(recognize_once).exception(1),engine.LocalDecoderBusy)
+                model.transcribe.assert_called_once()
+            finally:release.set()
+            assert first.result(2) is None
+            assert recognize_once()[0]=='fresh' and model.transcribe.call_count==2
+
 def test_voice_executor_deadline():
     import asyncio
     from contextlib import asynccontextmanager
@@ -470,6 +505,7 @@ try:
     test_voice_cancel_in_transport()
     test_recording_cancel()
     test_decoder_failure()
+    test_local_admission()
     test_voice_executor_deadline()
     test_voice_accounting(False)
     test_voice_accounting(True)
