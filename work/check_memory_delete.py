@@ -56,12 +56,39 @@ def check_concurrent_repair(path):
         return selected
     with ThreadPoolExecutor(max_workers=2) as pool:
         first,second=pool.map(repair,('one','two'))
-    assert first==second==owner.chat==Memory(path).chat
+    assert first==second==owner.chat
+    assert Memory(path).chat==other.chat
     assert first not in (old,other.chat)
     with owner.connection() as db:
         assert {row[0] for row in db.execute('SELECT id FROM chats')}=={first,other.chat}
     assert {turn['user'] for turn in owner.turns(first)}=={'one','two'}
     assert not other.turns(other.chat)
+
+def enable_wal(store):
+    # Allow another window's write to commit while the test reader is open.
+    with store.connection() as db:
+        assert db.execute('PRAGMA journal_mode=WAL').fetchone()[0]=='wal'
+
+def check_snapshot(path):
+    reader=Memory(path)
+    enable_wal(reader)
+    writer=Memory(path)
+    old=reader.chat
+    answer=dict(ja='test',en='test')
+    reader.save(old,'older quartz',answer)
+    for i in range(6):reader.save(old,f'current {i}',answer)
+    turns=reader._turns
+    def delete_between_queries(db,ident,limit):
+        rows=turns(db,ident,limit)
+        writer.delete(old)
+        return rows
+    with patch.object(reader,'_turns',delete_between_queries):
+        context=reader.context('quartz')
+    assert [r['user'] for r in context['history']]==[f'current {i}' for i in range(6)]
+    assert [r['user'] for r in context['recalled']]==['older quartz']
+    assert reader.context('quartz',old)==dict(history=[],recalled=[])
+    assert reader.context('quartz')==dict(history=[],recalled=[])
+    assert Memory(path).chat==writer.chat
 
 def segments(store):
     with store.connection() as db:
@@ -90,6 +117,7 @@ def check(path,version):
 with TemporaryDirectory() as tmp:
     check_selection(Path(tmp)/'race.db')
     check_concurrent_repair(Path(tmp)/'repair.db')
+    check_snapshot(Path(tmp)/'snapshot.db')
     owner=Memory(Path(tmp)/'different-selections.db')
     other=Memory(owner.path)
     old=owner.chat
@@ -99,6 +127,7 @@ with TemporaryDirectory() as tmp:
     assert owner.chat not in (old,other.chat)
     assert owner.context('question')==dict(history=[],recalled=[])
     assert other.context('question')['history'][0]['user']=='different conversation'
+    assert Memory(owner.path).chat==other.chat
     first=Memory(Path(tmp)/'two-windows.db')
     second=Memory(first.path)
     old=first.chat
@@ -108,6 +137,7 @@ with TemporaryDirectory() as tmp:
     second.save(second.chat,'unrelated conversation',answer)
     assert first.context('question')==dict(history=[],recalled=[])
     assert first.chat not in (old,second.chat)
+    assert Memory(first.path).chat==second.chat
     first.save(first.chat,'new question',answer)
     assert [r['user'] for r in first.turns(first.chat)]==['new question']
     assert [r['user'] for r in second.turns(second.chat)]==['unrelated conversation']
@@ -126,12 +156,13 @@ with TemporaryDirectory() as tmp:
     store.save(a,'correct jigsaw',answer)
     for i in range(7):store.save(a,f'current {i}',answer)
     assert store.context('distinctive')['recalled']==[dict(user='subtitle example',reply=subtitles['ja'],en=subtitles['en'])]
-    turns=store.turns
-    def switch(ident,limit):
-        result=turns(ident,limit)
+    enable_wal(store)
+    turns=store._turns
+    def switch(db,ident,limit):
+        result=turns(db,ident,limit)
         store.select(b)
         return result
-    with patch.object(store,'turns',switch):
+    with patch.object(store,'_turns',switch):
         context=store.context('jigsaw')
     assert all(row['user'].startswith('current ') for row in context['history'])
     assert sorted(row['user'] for row in context['recalled'])==['correct jigsaw','subtitle example']

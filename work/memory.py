@@ -33,8 +33,8 @@ class Memory:
                 db.execute("INSERT INTO terms(terms,rank) VALUES('secure-delete',1)")
                 # Remove segments left behind by deletions in earlier app versions.
                 db.execute("INSERT INTO terms(terms) VALUES('rebuild')")
-            active=db.execute('SELECT active FROM state JOIN chats ON chats.id=state.active WHERE state.id=1').fetchone()
-            self.chat=active[0] if active else self._new(db)
+            active=self._active(db)
+            self.chat=active if active is not None else self._new(db)
 
     @contextmanager
     def connection(self):
@@ -46,10 +46,15 @@ class Memory:
             with db:yield db
         finally:db.close()
 
-    def _new(self,db):
+    @staticmethod
+    def _active(db):
+        row=db.execute('SELECT active FROM state JOIN chats ON chats.id=state.active WHERE state.id=1').fetchone()
+        return row[0] if row else None
+
+    def _new(self,db,*,activate=True):
         ident=uuid.uuid4().hex
         db.execute('INSERT INTO chats VALUES(?)',(ident,))
-        db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(ident,))
+        if activate:db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(ident,))
         return ident
 
     def new(self):
@@ -66,7 +71,8 @@ class Memory:
                 if db.execute('SELECT 1 FROM chats WHERE id=?',(ident,)).fetchone():return ident
                 db.execute('BEGIN IMMEDIATE')
                 if not db.execute('SELECT 1 FROM chats WHERE id=?',(ident,)).fetchone():
-                    ident=self._new(db)
+                    # A local repair must not replace another window's startup selection.
+                    ident=self._new(db,activate=self._active(db) is None)
             self.chat=ident
             return ident
 
@@ -86,8 +92,9 @@ class Memory:
                 db.execute('DELETE FROM chats WHERE id=?',(ident,))
                 if not self.secure_fts:
                     db.execute("INSERT INTO terms(terms) VALUES('rebuild')")
-                if selected or db.execute('SELECT active FROM state').fetchone()[0]==ident:
-                    replacement=self._new(db)
+                needs_active=self._active(db) is None
+                if selected or needs_active:
+                    replacement=self._new(db,activate=needs_active)
             if selected:self.chat=replacement
 
     def save(self,ident,user,answer):
@@ -103,19 +110,25 @@ class Memory:
 
     def turns(self,ident,limit=-1):
         with self.connection() as db:
-            return db.execute("""SELECT id,datetime(stamp,'localtime') AS stamp,user,ja,en
-                FROM turns WHERE chat=? ORDER BY id DESC LIMIT ?""",(ident,limit)).fetchall()[::-1]
+            return self._turns(db,ident,limit)
+
+    @staticmethod
+    def _turns(db,ident,limit):
+        return db.execute("""SELECT id,datetime(stamp,'localtime') AS stamp,user,ja,en
+            FROM turns WHERE chat=? ORDER BY id DESC LIMIT ?""",(ident,limit)).fetchall()[::-1]
 
     def context(self,question,ident=None):
         if ident is None:ident=self.ensure_chat()
-        recent=self.turns(ident,6)
         older=[]
-        if len(recent)==6:
-            skip=set('the this that those about from with what when where how can could should would did does are was have you your our for and tell remember again please why who which said'.split())
-            words=[w for w in dict.fromkeys(re.findall(r'[a-z0-9]{3,}',question.lower())) if w not in skip][:12]
-            if words:
-                query=' OR '.join('"'+w+'"' for w in words)
-                with self.connection() as db:
+        with self.connection() as db:
+            # Read history and search results from the same snapshot.
+            db.execute('BEGIN')
+            recent=self._turns(db,ident,6)
+            if len(recent)==6:
+                skip=set('the this that those about from with what when where how can could should would did does are was have you your our for and tell remember again please why who which said'.split())
+                words=[w for w in dict.fromkeys(re.findall(r'[a-z0-9]{3,}',question.lower())) if w not in skip][:12]
+                if words:
+                    query=' OR '.join('"'+w+'"' for w in words)
                     older=db.execute("""SELECT t.user,t.ja,t.en FROM terms JOIN turns t ON t.id=terms.rowid
                         WHERE terms MATCH ? AND t.chat=? AND t.id<? ORDER BY rank,t.id DESC LIMIT 3""",
                         (query,ident,recent[0]['id'])).fetchall()[::-1]
