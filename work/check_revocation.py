@@ -124,6 +124,58 @@ def test_voice_cancel_in_transport():
         local.assert_called_once()
         field.delete(0,'end')
 
+def test_recording_cancel():
+    import asyncio,sys
+    from contextlib import asynccontextmanager
+    started=threading.Event()
+    closed=threading.Event()
+    async def create(**kwargs):
+        started.set()
+        await asyncio.sleep(5)
+        return SimpleNamespace(text='stale')
+    @asynccontextmanager
+    async def client(key,check):
+        try:yield SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=create)))
+        finally:closed.set()
+    save_preferences(replace(prefs,cloud_voice=True,cloud_vocabulary=False,auto_send=True))
+    with patch.object(routing,'configured_key',return_value='test-only'), \
+         patch.object(routing,'transcription_client',client),patch.object(engine,'transcribe') as local, \
+         patch.object(sys.modules[__name__],'submit',Mock()):
+        field.delete(0,'end')
+        record();record()
+        assert started.wait(1)
+        request=engine._active_cloud
+        engine.cancel_transcription()
+        idle()
+        assert closed.wait(1) and request.done.wait(1)
+        local.assert_not_called()
+        submit.assert_not_called()
+        assert not field.get() and 'cancelled' in status['text']
+    save_preferences(replace(prefs,cloud_voice=False,auto_send=True))
+    started.clear();closed.clear()
+    release=threading.Event()
+    continued=Mock()
+    def segments():
+        try:
+            yield SimpleNamespace(text='partial')
+            started.set()
+            assert release.wait(3)
+            yield SimpleNamespace(text='stale')
+            continued()
+        finally:closed.set()
+    model=Mock()
+    model.transcribe.return_value=(segments(),None)
+    with patch.object(engine,'whisper',model),patch.object(sys.modules[__name__],'submit',Mock()):
+        record();record()
+        assert started.wait(1)
+        pet.escape(None)
+        release.set()
+        idle()
+        assert closed.is_set() and not field.get() and 'cancelled' in status['text']
+        continued.assert_not_called()
+        submit.assert_not_called()
+    save_preferences(replace(prefs,auto_send=False))
+
 def test_voice_executor_deadline():
     import asyncio
     from contextlib import asynccontextmanager
@@ -202,11 +254,11 @@ def test_voice_accounting(revoke):
             assert len(uploads)==1 and not closed.is_set()
         finally:release.set()
         assert request.done.wait(1) and closed.is_set() and engine._active_cloud is None
-        routing.spending._audio_writes.submit(lambda:None).result(2)
+        routing.spending.audio_writes.submit(lambda:None).result(2)
         count,_,_,last=routing.spending.summary()
         assert count==1 and last[1:3]==('gpt-transcribe',3000)
         assert engine.recognize(io.BytesIO(b'test'),shared)==('cloud result','GPT-Transcribe')
-        routing.spending._audio_writes.submit(lambda:None).result(2)
+        routing.spending.audio_writes.submit(lambda:None).result(2)
         assert len(uploads)==2 and routing.spending.summary()[0]==2
         field.delete(0,'end')
 
@@ -240,20 +292,21 @@ def test_stalled_close(revoke):
         caller.start()
         assert closing.wait(1)
         request=engine._active_cloud
-        if revoke:engine.cancel_transcription()
+        if revoke:engine.cancel_cloud_transcription()
         caller.join(1)
         assert results[0][0]=='local' and request.cancelled.is_set()
         assert aborted.wait(1) and request.done.wait(1) and engine._active_cloud is None
         recognize()
+        routing.spending.audio_writes.submit(lambda:None).result(2)
         assert results[1]==('cloud','GPT-Transcribe') and ledger.call_count==2
         local.assert_called_once()
 
-def test_slow_ledger():
+def test_slow_ledger(block_at):
     import io
     from contextlib import asynccontextmanager
     entered=threading.Event()
     release=threading.Event()
-    def blocked(*,audio_seconds):
+    def blocked(audio_seconds):
         entered.set()
         assert release.wait(4)
     async def create(**kwargs):
@@ -264,7 +317,7 @@ def test_slow_ledger():
     cloud=replace(prefs,cloud_voice=True,cloud_vocabulary=False)
     with patch.object(routing,'configured_key',return_value='test-only'), \
          patch.object(routing,'transcription_client',client), \
-         patch.object(routing.spending,'summary',side_effect=blocked) as ledger, \
+         patch.object(routing.spending,block_at,side_effect=blocked) as ledger, \
          patch.object(engine,'TRANSCRIPTION_SECONDS',.35), \
          patch.object(engine,'transcribe',return_value='local') as local:
         try:
@@ -275,9 +328,10 @@ def test_slow_ledger():
             local.assert_not_called()
         finally:
             release.set()
-            routing.spending._audio_writes.submit(lambda:None).result(2)
+            routing.spending.audio_writes.submit(lambda:None).result(2)
         assert ledger.call_count==2
-        ledger.assert_called_with(audio_seconds=2)
+        if block_at=='summary':ledger.assert_called_with(audio_seconds=2)
+        else:ledger.assert_called_with(2)
 
 def test_voice_deadline():
     global submit
@@ -390,12 +444,14 @@ try:
     test_microphone()
     test_voice_transport()
     test_voice_cancel_in_transport()
+    test_recording_cancel()
     test_voice_executor_deadline()
     test_voice_accounting(False)
     test_voice_accounting(True)
     test_stalled_close(False)
     test_stalled_close(True)
-    test_slow_ledger()
+    test_slow_ledger('summary')
+    test_slow_ledger('log_audio')
     test_voice_deadline()
     test_images()
     print('PASS: newest model wins, revoked audio, vocabulary and screen requests stayed local')

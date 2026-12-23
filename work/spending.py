@@ -5,7 +5,7 @@ from pathlib import Path
 from contextlib import closing
 from queue import SimpleQueue
 changes=SimpleQueue()
-_audio_writes=ThreadPoolExecutor(max_workers=1,thread_name_prefix='voice-cost')
+audio_writes=ThreadPoolExecutor(max_workers=1,thread_name_prefix='voice-cost')
 path=Path(os.environ['LOCALAPPDATA'])/'TypeT'/'usage.sqlite3'
 
 def price(usage,tier):
@@ -45,12 +45,8 @@ def log(result):
     except Exception:changes.put(None) # Accounting must never cause a second API request.
 
 def log_audio(seconds):
-    # Queue only the duration. A recording's asyncio executor must be free
-    # to shut down even while SQLite waits for another writer.
-    def write():
-        try:changes.put(summary(audio_seconds=seconds))
-        except Exception:changes.put(None)
-    _audio_writes.submit(write)
+    try:changes.put(summary(audio_seconds=seconds))
+    except Exception:changes.put(None)
 
 def web_calls(count=0):
     """Codex subscription searches are separate from API token charges."""

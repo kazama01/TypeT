@@ -321,6 +321,41 @@ try:
     def change_mode(key,mode):
         global prefs
         prefs=replace(original,permissions={**original.permissions,key:mode})
+    # Pause a real isolated child after OK, with a file marker in place of
+    # UI Automation. Revocation must still terminate it before invocation.
+    original_spawn=actions.isolated.spawn
+    def hold_click(command,**kw):
+        script="""import sys,time,pathlib
+ready,release,invoked=map(pathlib.Path,sys.argv[1:])
+sys.stdin.buffer.readline()
+print('BEGIN',flush=True)
+assert sys.stdin.buffer.readline()==b'OK\\n'
+ready.touch()
+while not release.exists():time.sleep(.01)
+invoked.touch()
+print('true',flush=True)"""
+        child=original_spawn([sys._base_executable,'-I','-S','-c',script,str(granted),str(release),str(invoked)],**kw)
+        children.append(child)
+        return child
+    def supervised(operation,*args):
+        if operation=='inspect':return target
+        return actions.isolated.run(operation,*args)
+    for revoke in ('permission','chat'):
+        granted,release,invoked=(base/(revoke+s) for s in ('-ready','-release','-called'))
+        children=[]
+        with patch.object(actions.isolated,'spawn',hold_click),patch.object(action_ui,'_uia_call',supervised):
+            run('Click that button')
+            deadline=time.monotonic()+3
+            while not granted.exists() and time.monotonic()<deadline:pump(.04)
+            assert granted.exists() and busy
+            if revoke=='permission':change_mode('click','Blocked')
+            else:chat_epoch+=1
+            try:
+                assert children[0].wait(timeout=1) is not None
+            finally:release.touch()
+            idle()
+            assert 'outcome unknown' in status['text'] and not invoked.exists()
+        prefs=original
     def slow_launch(key,allowed):
         assert threading.current_thread()!=threading.main_thread()
         started.set()

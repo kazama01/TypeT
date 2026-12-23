@@ -243,6 +243,7 @@ def _append_note(path,text,allowed):
                 f=_open_note(path)
                 if 'note' in output_pending or (allowed is not None and not allowed()):return None
                 before=f.seek(0,os.SEEK_END)
+                if 'note' in output_pending or (allowed is not None and not allowed()):return None
                 try:
                     if f.write(data)!=len(data):raise OSError('Incomplete note')
                 except BaseException:

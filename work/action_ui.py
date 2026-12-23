@@ -162,7 +162,9 @@ def _dispatch_click(g,ask,finish):
         def task():
             nonlocal completed
             try:
-                try:result=_uia_call(operation,args,deadline,lambda:committed or valid(confirmed or operation=='inspect'),begin)
+                # A grant means invocation may have started, not that the
+                # helper can outlive a change of chat or permissions.
+                try:result=_uia_call(operation,args,deadline,lambda:valid(confirmed or operation=='inspect'),begin)
                 except Exception:result=None if committed else False
                 with lock:completed=(time.monotonic(),result)
             finally:_uia_slot.release()

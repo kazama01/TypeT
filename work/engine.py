@@ -44,14 +44,24 @@ TRANSCRIPTION_SECONDS=8
 TRANSCRIPTION_CLOSE_SECONDS=1
 _cloud_lock=threading.Lock()
 _active_cloud=None
+_recordings=set()
 
-def cancel_transcription():
+def cancel_cloud_transcription():
     with _cloud_lock:request=_active_cloud
     if request is not None:request.cancel()
 
+def cancel_transcription(token=None):
+    with _cloud_lock:
+        if token is None:
+            for active in _recordings:active.set()
+        else:token.set()
+        request=_active_cloud
+    if request is not None and (token is None or request.token is token):request.cancel()
+
 class CloudRequest:
-    def __init__(self,allowed):
+    def __init__(self,allowed,token):
         self.allowed=allowed
+        self.token=token
         self.deadline=time.monotonic()+TRANSCRIPTION_SECONDS
         self.cancelled=threading.Event()
         self.done=threading.Event()
@@ -60,6 +70,7 @@ class CloudRequest:
         self.error=None
 
     def check(self):
+        if self.token.is_set():raise CloudRevoked()
         if self.allowed is not None and not self.allowed():raise CloudRevoked()
         if time.monotonic()>=self.deadline:raise TimeoutError()
         if self.cancelled.is_set():raise CloudRevoked()
@@ -116,7 +127,8 @@ class CloudRequest:
             try:result=await self.task
             finally:self.task=None
             # Delivery can still time out or be revoked during client cleanup.
-            try:routing.spending.log_audio(result.usage.seconds)
+            # Schedule only the duration outside the session's event loop.
+            try:routing.spending.audio_writes.submit(routing.spending.log_audio,result.usage.seconds)
             except Exception:routing.spending.changes.put(None)
             self.check()
             return result
@@ -153,7 +165,17 @@ class CloudRequest:
         if self.error is not None:raise self.error
         return self.result
 
-def recognize(buf,prefs,cloud_allowed=None):
+def recognize(buf,prefs,cloud_allowed=None,token=None):
+    if token is None:token=threading.Event()
+    with _cloud_lock:_recordings.add(token)
+    try:
+        if token.is_set():return None
+        result=_recognize(buf,prefs,cloud_allowed,token)
+    finally:
+        with _cloud_lock:_recordings.discard(token)
+    return None if token.is_set() else result
+
+def _recognize(buf,prefs,cloud_allowed,token):
     with speech_lock:model,source=whisper,speech_name
     if prefs.cloud_voice:
         try:
@@ -163,8 +185,9 @@ def recognize(buf,prefs,cloud_allowed=None):
             keywords=[s.strip() for s in vocabulary.split(',') if s.strip()]
             if 'VSR' in keywords:keywords=list(dict.fromkeys(keywords+['BSR','PSL']))
             recording=('voice.wav',buf.getvalue(),'audio/wav')
-            result=CloudRequest(cloud_allowed).transcribe(key,recording,keywords)
+            result=CloudRequest(cloud_allowed,token).transcribe(key,recording,keywords)
         except Exception as exc:
+            if token.is_set():return None
             code=getattr(exc,'status_code',None)
             # The SDK wraps errors from request hooks as APIConnectionError.
             if isinstance(exc,CloudRevoked) or isinstance(exc.__cause__,CloudRevoked):
@@ -179,13 +202,26 @@ def recognize(buf,prefs,cloud_allowed=None):
             if isinstance(text,str) and text.strip():return text.strip(),'GPT-Transcribe'
             source='Local fallback · No cloud speech detected'
         buf.seek(0)
-    return transcribe(buf,prefs.vocabulary,model),source
-def transcribe(buf,vocabulary,model):
+    if token.is_set():return None
+    return transcribe(buf,prefs.vocabulary,model,token),source
+def transcribe(buf,vocabulary,model,token):
     hints=[word.strip() for word in vocabulary.split(',') if word.strip()]
     prompt=', '.join(hints).rstrip('.')+'.' if hints else None
+    if token.is_set():return None
     segments,_=model.transcribe(buf,language='en',beam_size=1,without_timestamps=True,
         vad_filter=True,temperature=0,initial_prompt=prompt)
-    text=' '.join(x.text.strip() for x in segments).strip()
+    # Whisper yields lazily. Stop asking for segments as soon as a native
+    # decoding step returns, and release its generator on cancellation.
+    parts=[]
+    try:
+        if token.is_set():return None
+        for segment in segments:
+            if token.is_set():return None
+            parts.append(segment.text.strip())
+            if token.is_set():return None
+    finally:
+        if hasattr(segments,'close'):segments.close()
+    text=' '.join(parts).strip()
     return re.sub(r'(?<!\w)v[. -]*s[. -]*r(?!\w)','VSR',text,flags=re.I)
 cli=shutil.which('codex.exe') or str(Path(os.environ['LOCALAPPDATA'])/'Programs/OpenAI/Codex/bin/codex.exe')
 import routing

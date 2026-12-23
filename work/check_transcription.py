@@ -21,7 +21,7 @@ def say(text):
     field.delete(0,'end');record();record();idle();pump()
 def verify_cloud():
     import io
-    from unittest.mock import create_autospec,patch,AsyncMock
+    from unittest.mock import create_autospec,patch,AsyncMock,ANY
     from openai.resources.audio.transcriptions import AsyncTranscriptions
     from inspect import unwrap
     cloud=replace(ms.Settings(),cloud_voice=True,vocabulary='PrivateProject, Unity')
@@ -29,7 +29,7 @@ def verify_cloud():
     result=SimpleNamespace(text='Unity',usage=SimpleNamespace(seconds=1))
     with patch.object(routing,'configured_key',return_value='test'), \
          patch.object(routing,'transcription_client') as client, \
-         patch.object(routing.spending,'log_audio'), \
+         patch.object(routing.spending.audio_writes,'submit'), \
          patch.object(engine,'transcribe',return_value='local') as local:
         api=client.return_value.__aenter__.return_value.audio.transcriptions
         api.create=create_autospec(unwrap(AsyncTranscriptions.create),return_value=result).__get__(api,AsyncTranscriptions)
@@ -52,7 +52,7 @@ def verify_cloud():
             api.create=AsyncMock(return_value=SimpleNamespace(usage=result.usage,**missing))
             text,source=engine.recognize(buf,cloud)
             assert text=='local' and 'Local fallback' in source and buf.tell()==0
-            local.assert_called_with(buf,cloud.vocabulary,engine.whisper)
+            local.assert_called_with(buf,cloud.vocabulary,engine.whisper,ANY)
         conflict=RuntimeError()
         conflict.status_code=409
         for exc,reason in ((TypeError(),'settings'),(TimeoutError(),'temporarily'),(conflict,'temporarily')):
@@ -61,7 +61,7 @@ def verify_cloud():
             api.create=failed
             text,source=engine.recognize(buf,cloud)
             assert text=='local' and reason in source and buf.tell()==0
-            local.assert_called_with(buf,cloud.vocabulary,engine.whisper)
+            local.assert_called_with(buf,cloud.vocabulary,engine.whisper,ANY)
     def fake_model(name):
         return SimpleNamespace(transcribe=lambda *a,**kw:([SimpleNamespace(text=name)],None))
     first,second=fake_model('first'),fake_model('second')

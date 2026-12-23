@@ -194,7 +194,8 @@ class Pet:
         if self.g['stream'] is not None:return
         self.opened=False;self.chat.withdraw()
     def escape(self,event):
-        if self.g['stream'] is not None or self.g['typing_timer'] is not None:return self.g['escape']()
+        if self.g['stream'] is not None or self.g['typing_timer'] is not None or self.g.get('recognition_cancel') is not None:
+            return self.g['escape']()
         if self.g['live']:self.g['end_live']()
         else:self.hide_chat()
         return 'break'

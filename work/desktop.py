@@ -894,8 +894,9 @@ def replace_acronym(event=None):
 status.bind('<Button-1>',replace_acronym)
 
 last_recognizer=''
+recognition_cancel=None
 def record(cancel=False):
-    global stream,timer,chunks,rate
+    global stream,timer,chunks,rate,recognition_cancel
     restart_idle()
     if busy and stream is None:return
     if stream is not None:
@@ -909,15 +910,25 @@ def record(cancel=False):
         def cloud_allowed():
             return (consent==cloud_generation and prefs.cloud_voice and
                     (not recording_prefs.cloud_vocabulary or prefs.cloud_vocabulary))
-        def listen():
+        recognition_cancel=token=threading.Event()
+        def decode():
             buf=io.BytesIO()
             with wave.open(buf,'wb') as w:
                 w.setparams((1,2,rate,0,'NONE',''));w.writeframes(b''.join(chunks))
             buf.seek(0)
             chunks.clear()
-            return engine.recognize(buf,recording_prefs,cloud_allowed)
+            return engine.recognize(buf,recording_prefs,cloud_allowed,token)
+        def listen():
+            try:return decode()
+            except Exception as exc:return type(exc).__name__
         def ready(result):
-            global last_recognizer
+            global last_recognizer,recognition_cancel
+            if recognition_cancel is not token:return
+            recognition_cancel=None
+            if token.is_set() or result is None:
+                update('Transcription cancelled · No message sent');return
+            if isinstance(result,str):
+                update('Could not understand the recording. ('+result+')');return
             t,last_recognizer=result
             mic.config(text='●  Talk' if shot is None else '●  Dictate')
             if not t:update('No speech detected. Try again.');return
@@ -981,11 +992,15 @@ def escape(event=None):
     if typing_timer is not None:
         app.after_cancel(typing_timer);typing_timer=None;update('Typing cancelled')
     elif stream is not None:record(cancel=True)
+    elif recognition_cancel is not None:
+        engine.cancel_transcription(recognition_cancel)
+        update('Cancelling transcription…',True)
     else:end_live()
     return 'break'
 def close():
     global idle_ticket
     idle_ticket+=1
+    if recognition_cancel is not None:engine.cancel_transcription(recognition_cancel)
     duck.close()
     hotkey.close()
     end_live()
@@ -1090,7 +1105,7 @@ def apply_preferences(new):
         if prefs.permissions.get(key)!=new.permissions.get(key):permission_generation[key]+=1
     if (prefs.cloud_voice,prefs.cloud_vocabulary,prefs.vocabulary)!=(new.cloud_voice,new.cloud_vocabulary,new.vocabulary):
         cloud_generation+=1
-        engine.cancel_transcription()
+        engine.cancel_cloud_transcription()
     prefs=new
     restart_idle()
     if live is not None and rescale:

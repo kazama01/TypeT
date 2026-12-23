@@ -140,6 +140,29 @@ try:
     actions.append_note('retry')
     assert notes.read_bytes()==seed+b'retry\r\n'
     notes.unlink()
+    # A settings change queued while the file seeks must prevent the write,
+    # even though the old generation remains current until the lock clears.
+    def slow_seek(*args):
+        waiting.set()
+        assert resume.wait(3)
+        return 0
+    waiting.clear();resume.clear();results.clear()
+    epoch=action_ui.generation(globals(),('note',))
+    file=Mock()
+    file.seek.side_effect=slow_seek
+    with patch.object(actions,'_open_note',return_value=file):
+        thread=threading.Thread(target=publish)
+        thread.start()
+        try:
+            assert waiting.wait(2) and actions.output_commits['note'].locked()
+            save_preferences(replace(original,permissions={**original.permissions,'note':'Blocked'}))
+            assert 'note' in actions.output_pending
+        finally:resume.set();thread.join(2)
+        assert results==[None]
+        file.close.assert_called_once()
+        file.write.assert_not_called()
+    pump(.15)
+    save_preferences(original)
     # A blocked close must not hold the permission lock. Revoke a second
     # note queued behind that close while continuing to pump Tk.
     waiting.clear();resume.clear();results.clear()
