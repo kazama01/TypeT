@@ -81,14 +81,13 @@ def probe_devices(stop,options,timeout=15):
         deadline=time.monotonic()+timeout
         job=None
         try:
-            job=guard_server(proc)
+            job=guard_server(proc,stop)
             while not stop.is_set():
                 if time.monotonic()>=deadline:raise TimeoutError('GPU discovery timed out')
                 try:code=proc.wait(timeout=.1)
                 except subprocess.TimeoutExpired:continue
                 if code:raise RuntimeError('GPU discovery failed')
-                output.seek(0)
-                return output.read(1024*1024).decode(errors='replace') if not stop.is_set() else None
+                break
         finally:
             try:
                 if job:stop_probe_job(job,proc)
@@ -96,6 +95,11 @@ def probe_devices(stop,options,timeout=15):
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=1)
+        # Descendants inherit the file position. Rewind only after the job
+        # has stopped all writers and released its handle.
+        if stop.is_set():return None
+        output.seek(0)
+        return output.read(1024*1024).decode(errors='replace')
 
 class OwnershipPending(RuntimeError):
     """The server-side socket is not visible in the Windows TCP table yet."""
@@ -121,11 +125,32 @@ class JobAccounting(ct.Structure):
     _fields_=[('times',ct.c_longlong*4),('faults',wt.DWORD),('total',wt.DWORD),
               ('active',wt.DWORD),('terminated',wt.DWORD)]
 
+def job_children(job,parent):
+    # JobObjectBasicProcessIdList survives the probe's exit, unlike walking
+    # a process tree from a PID that may no longer exist.
+    capacity=16
+    while True:
+        class Members(ct.Structure):
+            _fields_=[('assigned',wt.DWORD),('count',wt.DWORD),('ids',ct.c_size_t*capacity)]
+        members=Members()
+        if kernel.QueryInformationJobObject(job,3,ct.byref(members),ct.sizeof(members),None):break
+        error=ct.get_last_error()
+        if error!=234:raise ct.WinError(error)  # ERROR_MORE_DATA
+        capacity=max(capacity*2,members.assigned)
+    # Windows may also create a console host outside the job for a live
+    # probe. Preserve the existing wait for that helper as well.
+    try:children=set(psutil.Process(parent.pid).children(recursive=True)) if parent.poll() is None else set()
+    except psutil.Error:children=set()
+    for pid in members.ids[:members.count]:
+        if pid==parent.pid:continue
+        try:children.add(psutil.Process(pid))
+        except psutil.NoSuchProcess:pass
+    return children
+
 def stop_probe_job(job,proc):
     # Wait for descendants too, including children of an already exited probe.
     try:
-        try:children=psutil.Process(proc.pid).children(recursive=True) if proc.poll() is None else []
-        except psutil.Error:children=[]
+        children=job_children(job,proc)
         if not kernel.TerminateJobObject(job,1):raise ct.WinError(ct.get_last_error())
         until=time.monotonic()+4
         # Windows can remove a process from the job before its process handle
@@ -141,7 +166,7 @@ def stop_probe_job(job,proc):
             time.sleep(.02)
     finally:kernel.CloseHandle(job)
 
-def guard_server(proc):
+def guard_server(proc,stop=None):
     # Only the desktop holds the (non-inheritable) job handle. Do not let
     # the server run or bind a socket until kill-on-close is in effect.
     job=kernel.CreateJobObjectW(None,None)
@@ -153,7 +178,10 @@ def guard_server(proc):
             raise ct.WinError(ct.get_last_error())
         if not kernel.AssignProcessToJobObject(job,int(proc._handle)):
             raise ct.WinError(ct.get_last_error())
-        psutil.Process(proc.pid).resume()
+        process=psutil.Process(proc.pid)
+        # Stop can arrive while Popen creates the suspended process. Leave
+        # it suspended for the caller's normal job teardown in that case.
+        if stop is None or not stop.is_set():process.resume()
         return job
     except BaseException:
         kernel.CloseHandle(job)
@@ -255,10 +283,13 @@ class Viewer:
             '--mmproj-device',device,'-ngl','all','--parallel','1','-c','1664',*tuning,'-t','4','-tb','6',
             '--host','127.0.0.1','--port',str(port),'--no-webui','--no-warmup',
             '--cache-ram','0','--image-max-tokens','160' if self.intel else '1280'],stdout=log,stderr=log,**options)
-        try:self.job=guard_server(self.proc)
+        try:self.job=guard_server(self.proc,self.stop)
         except BaseException:
             self.close()
             raise
+        if self.stop.is_set():
+            self.close()
+            return
         # Closing the server breaks a pending HTTP read even during inference.
         def interrupt(proc):
             while proc.poll() is None:

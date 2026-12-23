@@ -216,11 +216,11 @@ for cancel in (True,False):
     import local_vision
     guard=local_vision.guard_server
     children=[]
-    def watch_probe(proc):
-        job=guard(proc)
+    def watch_probe(proc,token):
+        job=guard(proc,token)
         until=time.monotonic()+3
         while time.monotonic()<until:
-            children.extend(psutil.Process(proc.pid).children())
+            children.extend(p for p in psutil.Process(proc.pid).children() if p.name()!='conhost.exe')
             if children:break
             time.sleep(.02)
         if cancel:stop.set()
@@ -231,3 +231,42 @@ for cancel in (True,False):
         else:assert cancel
     assert probes[0].poll() is not None and children and not any(p.is_running() for p in children)
 print('PASS: probe cancellation and timeout reaped descendants')
+
+# A successful probe can exit while a helper still owns the output handle.
+# Signal that helper at rewind and check that it can no longer move the cursor.
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    ready=Path(tmp)/'ready'
+    rewind=Path(tmp)/'rewind'
+    child_code="""
+from pathlib import Path
+import sys,time,os
+Path(sys.argv[1]).write_text(str(os.getpid()))
+while not Path(sys.argv[2]).exists():time.sleep(.005)
+print('late write',flush=True)
+"""
+    successful_probe="""
+from pathlib import Path
+import sys,subprocess,time
+print('Vulkan0: Intel',flush=True)
+subprocess.Popen([sys.executable,'-I','-S','-c',*sys.argv[1:]],stdout=sys.stdout)
+ready=Path(sys.argv[2])
+while not ready.exists() or not ready.stat().st_size:time.sleep(.005)
+"""
+    def launch_probe(command,**kwargs):
+        return spawn_real([sys._base_executable,'-I','-S','-c',successful_probe,
+                           child_code,str(ready),str(rewind)],**kwargs)
+    with tempfile.TemporaryFile() as output:
+        real_seek=output.seek
+        def checked_seek(*args):
+            result=real_seek(*args)
+            rewind.touch()
+            assert not psutil.pid_exists(int(ready.read_text()))
+            return result
+        with patch.object(subprocess,'Popen',launch_probe),patch.object(tempfile,'TemporaryFile',return_value=output), \
+             patch.object(output,'seek',checked_seek), \
+             patch.object(local_vision.kernel,'CloseHandle',wraps=local_vision.kernel.CloseHandle) as closed:
+            devices=probe_devices(threading.Event(),dict(env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW))
+            assert devices.strip()=='Vulkan0: Intel' and rewind.exists()
+            closed.assert_called_once()
+print('PASS: completed probe retired inherited writers before rewind and closed its job once')

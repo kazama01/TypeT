@@ -36,6 +36,40 @@ try:
     # Hold an inference open until stop interrupts the server, then delay reaping.
     from unittest.mock import Mock,patch
     import local_vision
+    import sys
+    # Stop while Windows has created a suspended child, before Popen returns
+    # to the vision worker. Neither discovery nor inference should resume.
+    vision_mode.set('RTX 5060')
+    popen=local_vision.subprocess.Popen
+    real_probe=local_vision.probe_devices
+    for discovery in (True,False):
+        created=threading.Event()
+        release=threading.Event()
+        children=[]
+        def paused(command,**kwargs):
+            assert ('--list-devices' in command)==discovery and kwargs['creationflags']&4
+            proc=popen([sys._base_executable,'-I','-S','-c','pass'],**kwargs)
+            children.append(proc)
+            created.set()
+            release.wait(4)
+            return proc
+        probe=real_probe if discovery else Mock(return_value='Vulkan0: NVIDIA GeForce RTX 5060')
+        with patch.object(Path,'is_file',return_value=True),patch.object(local_vision,'probe_devices',probe), \
+             patch.object(local_vision.subprocess,'Popen',paused),patch.object(local_vision.psutil.Process,'resume') as resume:
+            toggle_live()
+            try:
+                assert created.wait(3)
+                token=live
+                toggle_live()
+                assert token.is_set() and stopping is token
+            finally:release.set()
+            for _ in range(50):
+                pump(.05)
+                if stopping is None:break
+            assert stopping is None and not gpu_session.locked() and str(livebtn['state'])=='normal'
+            assert len(children)==1 and children[0].poll() is not None
+            resume.assert_not_called()
+    print('PASS: Stop during GPU probe and server creation reaped suspended children')
     started=threading.Event();interrupted=threading.Event();reaped=threading.Event()
     servers=[]
     def spawn(*args,**kwargs):
