@@ -1,4 +1,5 @@
 from pathlib import Path
+import sys
 exec(Path('check_preferences.py').read_text(encoding='utf8').split('try:\n    w=preferences')[0])
 from unittest.mock import ANY,Mock,patch
 from PIL import Image
@@ -6,7 +7,8 @@ base=Path(scratch.name)
 actions.folder=lambda name:base/name
 fake=Image.new('RGB',(120,80),'blue')
 action_ui._grab_image=Mock(return_value=fake)
-actions.discover_app=Mock(side_effect=lambda name:name)
+real_discover=actions.discover_app
+actions.discover_app=Mock(side_effect=lambda name,allowed:name)
 actions.launch=Mock(side_effect=lambda name,allowed:'Skydive' if allowed() else None)
 actions.volume=Mock()
 def verify_click_guards():
@@ -157,7 +159,7 @@ try:
             assert messagebox.askyesno.call_count==len(actions.ACTIONS)
             assert not actions.launch.called and not actions.volume.called and not actions.click.called
             assert not root.clipboard_clear.called and not action_ui._grab_image.called and not sent
-    def slow_failure(name):
+    def slow_failure(name,allowed):
         time.sleep(.45)
         raise FileNotFoundError(name)
     with patch.object(actions,'discover_app',side_effect=slow_failure):
@@ -243,6 +245,22 @@ try:
     def change_mode(key,mode):
         global prefs
         prefs=replace(original,permissions={**original.permissions,key:mode})
+    processes=[]
+    popen=actions.subprocess.Popen
+    def slow_discovery(command,**kwargs):
+        proc=popen([sys._base_executable,'-I','-S','-c','import time;time.sleep(30)'],**kwargs)
+        processes.append(proc)
+        return proc
+    launches=actions.launch.call_count
+    with patch.object(actions,'discover_app',real_discover),patch.object(actions.subprocess,'Popen',slow_discovery):
+        run('Open Skydive')
+        assert busy and processes and processes[0].poll() is None
+        revoked=time.monotonic()
+        change_mode('open','Blocked')
+        idle()
+        assert time.monotonic()-revoked<2 and processes[0].poll() is not None
+        assert actions.launch.call_count==launches and 'cancelled' in status['text']
+    prefs=original
     def before_invoke(p,t,confirmed,begin):
         started.set();gate.wait(3)
         if begin():attempts.append(True)
@@ -443,7 +461,7 @@ try:
     task='Ask Skydive to keep this task for retry'
     root.clipboard_clear.reset_mock()
     root.clipboard_append.reset_mock()
-    def delayed_launch(name):
+    def delayed_launch(name,allowed):
         assert threading.get_ident()!=threading.main_thread().ident
         started.set();gate.wait(3)
         return name

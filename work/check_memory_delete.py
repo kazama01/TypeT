@@ -65,6 +65,15 @@ def check(path,version):
 
 with TemporaryDirectory() as tmp:
     check_selection(Path(tmp)/'race.db')
+    owner=Memory(Path(tmp)/'different-selections.db')
+    other=Memory(owner.path)
+    old=owner.chat
+    other.new()
+    other.save(other.chat,'different conversation',dict(ja='test',en='test'))
+    owner.delete(old)
+    assert owner.chat not in (old,other.chat)
+    assert owner.context('question')==dict(history=[],recalled=[])
+    assert other.context('question')['history'][0]['user']=='different conversation'
     first=Memory(Path(tmp)/'two-windows.db')
     second=Memory(first.path)
     old=first.chat

@@ -73,14 +73,14 @@ class Memory:
         self.chat=ident
 
     def delete(self,ident):
+        selected=self.chat==ident
         with self.connection() as db:
             db.execute('DELETE FROM chats WHERE id=?',(ident,))
             if not self.secure_fts:
                 db.execute("INSERT INTO terms(terms) VALUES('rebuild')")
-            if db.execute('SELECT active FROM state').fetchone()[0]==ident:
-                self._new(db)
-            active=db.execute('SELECT active FROM state').fetchone()[0]
-        if self.chat==ident:self.chat=active
+            if selected or db.execute('SELECT active FROM state').fetchone()[0]==ident:
+                replacement=self._new(db)
+        if selected:self.chat=replacement
 
     def save(self,ident,user,answer):
         with self.connection() as db:

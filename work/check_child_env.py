@@ -21,7 +21,7 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
     with patch.object(subprocess,'run',return_value=Mock(returncode=0,stdout=b'ok')) as run:
         assert routing.codex('codex','test',routing.ASTRA)=='ok'
         check_env(run.call_args)
-    with patch.object(subprocess,'Popen') as launch, patch.object(subprocess,'check_output') as probe:
+    with patch.object(subprocess,'Popen') as launch, patch.object(actions,'_start_apps') as probe:
         fake=b'{"Name":"Notepad","AppID":"test"}'
         real=b'{"Name":"Notepad","AppID":"Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"}'
         for entries in (fake,b'['+real+b','+real+b']'):

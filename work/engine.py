@@ -66,7 +66,7 @@ def recognize(buf,prefs,cloud_allowed=None):
             code=getattr(exc,'status_code',None)
             if isinstance(exc,(TypeError,ValueError,AttributeError)) or code in (400,401,403,404,422):
                 source='Local fallback · Check cloud transcription settings'
-            elif isinstance(exc,OSError) or code in (408,429) or (isinstance(code,int) and code>=500) or type(exc).__name__ in ('APIConnectionError','APITimeoutError'):
+            elif isinstance(exc,OSError) or code in (408,409,429) or (isinstance(code,int) and code>=500) or type(exc).__name__ in ('APIConnectionError','APITimeoutError'):
                 source='Local fallback · Cloud temporarily unavailable'
             else:raise
         else:

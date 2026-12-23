@@ -46,11 +46,22 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     def complete(image,expired=False):
         nonlocal timer
         if timer is None:return
-        root.after_cancel(timer)
-        timer=None
-        for window,alpha in visible:
-            if window.winfo_exists():window.attributes('-alpha',alpha)
-        g['_capture_pending']='expired' if running else None
+        pending,timer=timer,None
+        failed=False
+        try:
+            try:root.after_cancel(pending)
+            except tk.TclError:failed=True
+            for window,alpha in visible:
+                for _ in range(2):
+                    try:
+                        if window.winfo_exists():window.attributes('-alpha',alpha)
+                        break
+                    except tk.TclError:failed=True
+        finally:
+            g['_capture_pending']='expired' if running else None
+        if failed:
+            g['update']('Screen capture cleanup failed · Nothing sent.')
+            return
         if not allowed():
             g['update']('Command cancelled · Chat or permissions changed')
             return
@@ -240,6 +251,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
         error='Could not open '+title+'.'
         def prepared(plan):
             # No Tk callbacks between the final permission check and Popen.
+            if plan is None or not allowed():cancelled();return
             try:name=actions.launch(plan,allowed)
             except (OSError,ValueError):update(error);return
             if name is None:cancelled();return
@@ -249,7 +261,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
                 root.clipboard_clear();root.clipboard_append(arg)
                 finish('Task copied · Paste into Skydive with Ctrl+V')
             except tk.TclError:update('Could not copy the task.')
-        g['worker'](lambda:actions.discover_app(key),prepared,error,cue='work')
+        g['worker'](lambda:actions.discover_app(key,allowed),prepared,error,cue='work')
     elif kind=='volume':
         actions.volume(arg)
         finish('Volume '+arg)

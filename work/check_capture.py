@@ -59,6 +59,20 @@ try:
     app.attributes('-alpha',.85)
     alpha=app.attributes('-alpha')
     delivered=[]
+    attributes=other.attributes
+    failures=[]
+    def transient(*args):
+        if len(args)==2 and args[0]=='-alpha' and args[1] and not failures:
+            failures.append(True)
+            raise tk.TclError('restore interrupted')
+        return attributes(*args)
+    with patch.object(other,'attributes',transient):
+        update('Capturing',True)
+        action_ui.capture_hidden(globals(),[other,app],None,delivered.append)
+        idle()
+    assert failures and not delivered and not busy and not _capture_pending
+    assert 'cleanup failed' in status['text'] and app.attributes('-alpha')==alpha
+    assert other.attributes('-alpha')==1
     with patch.object(action_ui,'_grab_image',return_value=Image.new('RGB',(100,100))) as once:
         update('Capturing',True)
         def request():action_ui.capture_hidden(globals(),[app],None,delivered.append)
@@ -160,6 +174,19 @@ try:
         received((live,clock,stamp,mark))
         report_vision((live,'first task',stamp,None,'OCR',mark))
         assert scene[0]=='first task'
+        read_scene()
+    window=next(w for w in app.winfo_children() if isinstance(w,tk.Toplevel) and w.title().startswith('Local vision'))
+    handle=actions.user.GetAncestor(window.winfo_id(),2)
+    assert handle in preview_handles
+    with patch.object(actions.user,'GetForegroundWindow',return_value=handle):
+        pump(.4)
+        assert scene[0]=='first task'
+        token=threading.Event()
+        with patch.object(token,'wait',side_effect=lambda delay:token.set()),patch.object(ImageGrab,'grab') as grab:
+            watch(token)
+            grab.assert_not_called()
+    window.destroy()
+    assert handle not in preview_handles
     with patch.object(actions.user,'GetForegroundWindow',return_value=456):
         refresh_scene(live)
         assert scene is None

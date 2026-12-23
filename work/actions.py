@@ -191,12 +191,32 @@ def trusted_app(name,app):
                 app.get('AppID')==rf'{{6D809377-6AF0-444B-8957-A3773F02200E}}\JetBrains\{title}\bin\rider64.exe')
     return app.get('AppID') in APP_IDS[name]
 
-def discover_app(name):
+def _start_apps(command,allowed,env):
+    if not allowed():return None
+    deadline=time.monotonic()+12
+    with subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW,env=env) as proc:
+        try:
+            while allowed():
+                remaining=deadline-time.monotonic()
+                if remaining<=0:raise TimeoutError()
+                try:result,_=proc.communicate(timeout=min(.08,remaining))
+                except subprocess.TimeoutExpired:continue
+                if not allowed():return None
+                if proc.returncode:raise subprocess.CalledProcessError(proc.returncode,command)
+                return result
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+
+def discover_app(name,allowed=lambda:True):
     # Never substitute user text into PowerShell or execute a user-supplied path.
     script='[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress'
     system=Path(os.environ['SystemRoot'])
-    result=subprocess.check_output([str(system/'System32/WindowsPowerShell/v1.0/powershell.exe'),'-NoProfile','-NonInteractive','-Command',script],
-        creationflags=subprocess.CREATE_NO_WINDOW,timeout=12,env=child_env())
+    result=_start_apps([str(system/'System32/WindowsPowerShell/v1.0/powershell.exe'),'-NoProfile','-NonInteractive','-Command',script],
+                       allowed,env=child_env())
+    if result is None:return None
     apps=json.loads(result.decode('utf-8-sig') or '[]')
     if isinstance(apps,dict):apps=[apps]
     matches=[a for a in apps if trusted_app(name,a)]

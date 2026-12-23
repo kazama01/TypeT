@@ -226,13 +226,15 @@ def gpu_stopped(token):
         sync_live()
 
 SCENE_TTL=12
+preview_handles=set()
 def refresh_scene(token):
     global scene
     scene=None
     if latest is None:return
     # Keep the original capture time even when incidental animation is ignored.
     now=time.monotonic()
-    if latest[2].task[2] is not None and latest[2].task[2]!=actions.user.GetForegroundWindow():return
+    foreground=actions.user.GetForegroundWindow()
+    if latest[2].task[2] not in (None,foreground) and foreground not in preview_handles:return
     parts=[item for item in (token.visual,token.words)
            if item and not changed(item[1],latest[2])
            and now-item[2]<=(SCENE_TTL if item[1].tiles==latest[2].tiles else 5)]
@@ -269,12 +271,15 @@ def read_scene(event=None):
     label(win,'This text accompanies your next message.\nClose this window to continue.',9,clay).pack(padx=12,pady=6)
     button(win,'Close',win.destroy).pack(pady=10)
     win.update_idletasks()
-    hwnd=ctypes.windll.user32.GetAncestor(ctypes.c_void_p(win.winfo_id()),2)
+    hwnd=actions.user.GetAncestor(win.winfo_id(),2)
+    if hwnd:preview_handles.add(hwnd)
     ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd),0x11)
     token=live
     timer=None
     def cancel_tick(event):
-        if event.widget is win and timer is not None:win.after_cancel(timer)
+        if event.widget is not win:return
+        preview_handles.discard(hwnd)
+        if timer is not None:win.after_cancel(timer)
     win.bind('<Destroy>',cancel_tick)
     def tick():
         nonlocal timer
@@ -306,6 +311,9 @@ def watch(token):
         try:
             when=time.monotonic()
             foreground=actions.user.GetForegroundWindow()
+            if foreground in preview_handles:
+                token.wait(.1)
+                continue
             image=capture_size(ImageGrab.grab(all_screens=False),prefs.live_scale)
             if foreground!=actions.user.GetForegroundWindow():
                 token.wait(.05)

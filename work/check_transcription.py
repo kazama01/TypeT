@@ -52,11 +52,14 @@ def verify_cloud():
             text,source=engine.recognize(buf,cloud)
             assert text=='local' and 'Local fallback' in source and buf.tell()==0
             local.assert_called_with(buf,cloud.vocabulary,engine.whisper)
-        for exc,reason in ((TypeError(),'settings'),(TimeoutError(),'temporarily')):
+        conflict=RuntimeError()
+        conflict.status_code=409
+        for exc,reason in ((TypeError(),'settings'),(TimeoutError(),'temporarily'),(conflict,'temporarily')):
+            buf.seek(0,2)
             def failed(*,model,file,timeout,prompt=None):raise exc
             api.create=failed
             text,source=engine.recognize(buf,cloud)
-            assert text=='local' and reason in source
+            assert text=='local' and reason in source and buf.tell()==0
             local.assert_called_with(buf,cloud.vocabulary,engine.whisper)
     def fake_model(name):
         return SimpleNamespace(transcribe=lambda *a,**kw:([SimpleNamespace(text=name)],None))
