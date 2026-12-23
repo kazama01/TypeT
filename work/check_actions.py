@@ -226,6 +226,36 @@ try:
         run('Click that button');idle()
         assert 'outcome unknown' in status['text']
         uncertain.assert_called_once()
+    # Tk may handle the timer or the queued response first after a stall.
+    for timer_first in (False,True):
+        clock=Mock()
+        clock.monotonic.return_value=0
+        fake_root=Mock()
+        result_queue=queue.Queue()
+        sent_once=Mock()
+        reports=Mock()
+        def confirmed_click(point,target,confirmed,begin):
+            if not begin():return False
+            clock.monotonic.return_value=.99
+            return True
+        with patch.object(action_ui,'time',clock),patch.object(action_ui,'CLICK_SECONDS',1), \
+             patch.object(actions,'click',side_effect=confirmed_click) as provider:
+            ctx=dict(globals(),app=fake_root,events=result_queue,update=reports)
+            action_ui._dispatch_click(ctx,False,sent_once)
+            inspected,arg=result_queue.get(timeout=2)
+            inspected(arg)
+            delay,perform,*args=fake_root.after.call_args.args
+            assert delay==180
+            perform(*args)
+            _,watchdog,*timer_args=fake_root.after.call_args.args
+            completed,arg=result_queue.get(timeout=2)
+            clock.monotonic.return_value=2
+            if timer_first:watchdog(*timer_args)
+            completed(arg)
+            if not timer_first:watchdog(*timer_args)
+            sent_once.assert_called_once_with('Click sent')
+            reports.assert_not_called()
+            provider.assert_called_once()
     for phase in ('inspect','verify','invoke'):
         gate=threading.Event()
         started=threading.Event()

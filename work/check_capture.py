@@ -212,6 +212,35 @@ try:
         except PermissionError:pass
         else:raise AssertionError('Publication should fail')
     assert not commit.locked() and not list(directory.iterdir())
+    # Simulate an indexer holding the finished PNG without delete sharing.
+    permitted=Mock(return_value=True)
+    check_dir=actions.check_directory
+    remove=Path.unlink
+    held=[]
+    retries=[]
+    def cancel_on_close(path):
+        check_dir(path)
+        files=list(directory.iterdir())
+        if files and not held:
+            held.append(files[0].open('rb'))
+            permitted.return_value=False
+    def release_after_failure(path,**kw):
+        try:return remove(path,**kw)
+        except PermissionError:
+            retries.append(path)
+            held[0].close()
+            raise
+    with patch.object(actions,'check_directory',cancel_on_close),patch.object(Path,'unlink',release_after_failure):
+        try:assert actions.save_image(Image.new('RGB',(8,8)),permitted) is None
+        finally:
+            for handle in held:handle.close()
+    assert len(retries)==1 and not list(directory.iterdir())
+    with patch.object(Path,'rename',side_effect=PermissionError),patch.object(Path,'unlink',side_effect=PermissionError) as remove_failed:
+        action_ui.dispatch(globals(),('save',''));idle()
+        leaked,=directory.iterdir()
+        assert 'Private screenshot cleanup failed' in status['text'] and leaked.name in status['text']
+        assert remove_failed.call_count==5 and not busy
+    leaked.unlink()
     other=tk.Toplevel(app)
     caret=tk.Entry(other);caret.pack()
     pump()

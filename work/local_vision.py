@@ -236,18 +236,25 @@ class Viewer:
                 expire()
                 raise TimeoutError('Vision request timed out')
             sock.settimeout(remaining)
-            timer=threading.Timer(remaining,expire)
-            timer.daemon=True
-            timer.start()
+            finished=threading.Event()
+            def interrupt():
+                while not finished.wait(min(.04,max(0,deadline-time.monotonic()))):
+                    if self.stop.is_set() or time.monotonic()>=deadline:
+                        expire()
+                        return
+            watcher=threading.Thread(target=interrupt,daemon=True)
+            watcher.start()
             try:
+                if self.stop.is_set():raise RuntimeError('Vision request cancelled')
                 conn.request('GET' if body is None else 'POST',path,body=body,
                              headers={'Content-Type':'application/json','Authorization':'Bearer '+self.key})
                 with conn.getresponse() as response:
                     if response.status!=200:raise OSError('Vision server not ready')
                     return json.load(response)
             finally:
-                timer.cancel()
-                timer.join()
+                finished.set()
+                watcher.join()
+                if self.stop.is_set():raise RuntimeError('Vision request cancelled')
                 if time.monotonic()>=deadline:
                     if not health:
                         if proc.poll() is None:proc.kill()

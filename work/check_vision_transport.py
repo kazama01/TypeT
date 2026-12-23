@@ -171,6 +171,34 @@ finally:
     viewer.proc.stdout.close()
 print('PASS: slow streaming helper retired at the absolute deadline')
 
+# Exercise a blocked HTTP read independently of the server process watcher.
+for body_started in (False,True):
+    pause="print('paused',flush=True); __import__('time').sleep(12)"
+    line="self.wfile.write(b'{\"status\":\"ok\"}')" if body_started else 'self.send_response(200)'
+    stalled=SERVER.replace(line,pause,1)
+    viewer=Viewer(threading.Event())
+    proc=subprocess.Popen([sys._base_executable,'-c',stalled],stdout=subprocess.PIPE,env=child_env(),
+                          creationflags=subprocess.CREATE_NO_WINDOW)
+    outcome=[]
+    def read_stalled():
+        try:viewer.call('/v1/chat/completions',timeout=8)
+        except RuntimeError as exc:outcome.append(str(exc))
+        finally:viewer.close()
+    try:
+        viewer.proc=proc
+        viewer.port=int(proc.stdout.readline())
+        thread=threading.Thread(target=read_stalled)
+        thread.start()
+        assert proc.stdout.readline().strip()==b'paused'
+        viewer.stop.set()
+        thread.join(2)
+        assert not thread.is_alive() and outcome==['Vision request cancelled']
+        assert proc.poll() is not None
+    finally:
+        viewer.close()
+        proc.stdout.close()
+print('PASS: cancellation interrupted both header and body reads before the deadline')
+
 warming=SERVER.replace('def do_GET(self):','''def do_GET(self):
         if not getattr(self.server,'warmed',False):
             import time

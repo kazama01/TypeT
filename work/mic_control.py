@@ -2,6 +2,7 @@
 import ctypes
 from ctypes import wintypes
 import threading
+import time
 
 class Endpoint:
     def __init__(self,rate,pause_ms=900):
@@ -55,15 +56,24 @@ class MicKey:
         if not key:return
         self._done=False
         with self._lock:previous=self._cleanup.get(self.combo)
+        self.deadline=time.monotonic()+self.STARTUP_TIMEOUT
         self.thread=threading.Thread(target=self.run,args=(callback,previous),daemon=True)
         self.thread.start()
-        if previous is not None:return
-        if not self.ready.wait(self.STARTUP_TIMEOUT):
-            with self._lock:
-                self.retiring.set()
-                self.active=False
-                if not self._done:
-                    self._cleanup[self.combo]=self.thread
+        remaining=max(0,self.deadline-time.monotonic())
+        if previous is not None:
+            # Bound the wait and any subsequent native call without blocking Tk.
+            timer=threading.Timer(remaining,self.expire_startup)
+            timer.daemon=True
+            timer.start()
+        elif not self.ready.wait(remaining):self.expire_startup()
+
+    def expire_startup(self):
+        with self._lock:
+            if self.ready.is_set():return
+            self.retiring.set()
+            self.active=False
+            if not self._done:self._cleanup.setdefault(self.combo,self.thread)
+            self.ready.set()
 
     def run(self,callback,previous):
         registered=False
@@ -71,17 +81,22 @@ class MicKey:
             try:
                 if previous is not None:
                     while previous.is_alive():
-                        if self.retiring.wait(.02):return
+                        remaining=self.deadline-time.monotonic()
+                        if remaining<=0 or self.retiring.wait(min(.02,remaining)):return
                 user=ctypes.windll.user32
                 self.tid=ctypes.windll.kernel32.GetCurrentThreadId()
                 msg=wintypes.MSG()
                 user.PeekMessageW(ctypes.byref(msg),None,0,0,0)
                 mods,key=self.combo
-                if self.retiring.is_set():return
+                if self.retiring.is_set() or time.monotonic()>=self.deadline:return
                 registered=bool(user.RegisterHotKey(None,1,0x4000|mods,key))
                 with self._lock:
-                    if not registered or self.retiring.is_set():return
+                    if not registered:return
+                    if self.retiring.is_set() or time.monotonic()>=self.deadline:
+                        self._cleanup.setdefault(self.combo,self.thread)
+                        return
                     self.active=True
+                    self.ready.set()
             except Exception:
                 # Settings treats an inactive binding as registration failure.
                 return

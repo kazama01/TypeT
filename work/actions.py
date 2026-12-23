@@ -137,6 +137,19 @@ def check_directory(directory):
 output_commits={kind:threading.Lock() for kind in ('save','note')}
 output_pending=set()
 
+class CaptureCleanupError(OSError):pass
+
+def _remove_capture(path):
+    # Windows indexers can briefly open the file without delete sharing.
+    for delay in (.04,.08,.16,.32,None):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except OSError as exc:
+            if delay is None or (not isinstance(exc,PermissionError) and getattr(exc,'winerror',None) not in (32,33)):
+                raise CaptureCleanupError('Private screenshot cleanup failed · Remove Pictures / Type T / '+path.name) from exc
+            time.sleep(delay)
+
 def save_image(image,allowed=None):
     if allowed is not None and not allowed():return None
     directory=output_directory('Pictures')
@@ -162,7 +175,7 @@ def save_image(image,allowed=None):
             temporary.rename(path)
             temporary=None
         finally:
-            if temporary is not None:temporary.unlink(missing_ok=True)
+            if temporary is not None:_remove_capture(temporary)
     return path
 
 def _open_note(path):

@@ -60,6 +60,25 @@ with patch.object(ctypes.windll.user32,'UnregisterHotKey',slow_unregister):
 # Let Windows actually reserve the chord before the startup deadline, but
 # delay the result until a successor has been requested on the same thread.
 native=ctypes.windll.user32.RegisterHotKey
+waiting=threading.Event()
+release.clear()
+def blocked_registration(*args):
+    waiting.set()
+    release.wait(3)
+    return False
+with patch.object(ctypes.windll.user32,'RegisterHotKey',side_effect=blocked_registration) as attempt, \
+     patch.object(MicKey,'STARTUP_TIMEOUT',.2):
+    first=MicKey(lambda:None,7,mic_settings.KEYS['F10'])
+    assert waiting.is_set() and first.retiring.is_set()
+    second=MicKey(lambda:None,*first.combo)
+    try:
+        assert second.ready.wait(.6) and not second.active
+        assert first.thread.is_alive() and not release.is_set()
+    finally:
+        release.set()
+        first.thread.join(1);second.thread.join(1)
+    assert not second.thread.is_alive() and attempt.call_count==1
+    assert not MicKey.cleanup_pending(first.combo)
 held=threading.Event()
 resume=threading.Event()
 pressed=threading.Event()

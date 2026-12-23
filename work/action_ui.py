@@ -121,36 +121,44 @@ def _dispatch_click(g,ask,finish):
         deadline=time.monotonic()+CLICK_SECONDS
         pending=True
         invoking=False
+        completed=None
         def begin():
             nonlocal invoking
             with lock:
-                if not pending or time.monotonic()>=deadline or not valid(confirmed):return False
+                if invoking or completed is not None or not pending or time.monotonic()>=deadline or not valid(confirmed):return False
                 invoking=True
                 return True
-        def settle(result,expired=False):
+        def settle(_=None):
             nonlocal pending
             with lock:
                 if not pending:return
                 pending=False
+                outcome=completed
             root.after_cancel(timer)
-            if expired or time.monotonic()>=deadline:
+            # Tk can drain either callback first after a slow frame. Honor an
+            # on-time click confirmation but never act on a stale inspection.
+            if outcome is None or outcome[0]>=deadline or (operation=='inspect' and time.monotonic()>=deadline):
                 if invoking:complete(None)
                 else:update('Control timed out · Click cancelled')
-            else:done(result)
+            else:done(outcome[1])
         def task():
-            try:result=_uia_call(operation,args,deadline,lambda:valid(confirmed or operation=='inspect'),begin)
-            except Exception:result=None if invoking else False
+            nonlocal completed
+            try:
+                try:result=_uia_call(operation,args,deadline,lambda:valid(confirmed or operation=='inspect'),begin)
+                except Exception:result=None if invoking else False
+                with lock:completed=(time.monotonic(),result)
             finally:_uia_slot.release()
-            g['events'].put((settle,result))
+            g['events'].put((settle,None))
         # Do not overlap providers during timeout cleanup.
         if not _uia_slot.acquire(blocking=False):
             update('Previous control request still running · Click cancelled')
             return
-        timer=root.after(round(CLICK_SECONDS*1000),settle,None,True)
+        timer=root.after(round(CLICK_SECONDS*1000),settle)
         try:threading.Thread(target=task,daemon=True).start()
         except RuntimeError:
             _uia_slot.release()
-            settle(False)
+            completed=(time.monotonic(),False)
+            settle()
     def complete(sent):
         if sent is None:update('Click outcome unknown · Check the target before retrying.')
         elif sent:finish('Click sent')
@@ -237,10 +245,14 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
         if not g['astra_pending'] and not g['astra_next']:g['route_info'].set(text)
     if kind in ('save','look'):
         def save_png(im):
+            def write():
+                try:return actions.save_image(im,allowed) if allowed() else None
+                except actions.CaptureCleanupError as exc:return exc
             def saved(path):
-                if path is None:cancelled()
+                if isinstance(path,actions.CaptureCleanupError):update(str(path))
+                elif path is None:cancelled()
                 else:finish('Saved · Pictures / Type T / '+path.name)
-            g['worker'](lambda:actions.save_image(im,allowed) if allowed() else None,saved,'Could not save screenshot.',cue='work')
+            g['worker'](write,saved,'Could not save screenshot.',cue='work')
         if attached is not None:
             save_png(attached);return
         update('Capturing the primary screen…',True)
