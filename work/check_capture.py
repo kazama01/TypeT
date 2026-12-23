@@ -17,6 +17,13 @@ try:
     else:raise AssertionError('Incomplete capture was published')
     directory=base/'Pictures'/'Type T'
     assert not list(directory.iterdir())
+    allowed=Mock(return_value=True)
+    def revoke(name):
+        allowed.return_value=False
+        return base/name
+    with patch.object(actions,'folder',revoke),patch.object(actions.tempfile,'NamedTemporaryFile') as create:
+        assert actions.save_image(Image.new('RGB',(8,8)),allowed) is None
+        create.assert_not_called()
     with patch.object(Path,'rename',side_effect=PermissionError):
         try:actions.save_image(Image.new('RGB',(8,8)))
         except PermissionError:pass
@@ -27,6 +34,13 @@ try:
     pump()
     app.attributes('-alpha',.85)
     alpha=app.attributes('-alpha')
+    delivered=[]
+    with patch.object(ImageGrab,'grab',return_value=Image.new('RGB',(100,100))) as once:
+        update('Capturing',True)
+        def request():action_ui.capture_hidden(globals(),[app],None,delivered.append)
+        request();app.after(100,request);pump(.6)
+        assert len(delivered)==1 and once.call_count==1 and app.attributes('-alpha')==alpha
+        update('Ready')
     for fail in (True,False):
         beats=[]
         workers=[]

@@ -6,7 +6,8 @@ base=Path(scratch.name)
 actions.folder=lambda name:base/name
 fake=Image.new('RGB',(120,80),'blue')
 action_ui.ImageGrab.grab=Mock(return_value=fake)
-actions.launch=Mock(return_value='Skydive')
+actions.discover_app=Mock(side_effect=lambda name:name)
+actions.launch=Mock(side_effect=lambda name,allowed:'Skydive' if allowed() else None)
 actions.volume=Mock()
 def verify_click_guards():
     point=(120,125)
@@ -148,10 +149,10 @@ try:
             assert messagebox.askyesno.call_count==len(actions.ACTIONS)
             assert not actions.launch.called and not actions.volume.called and not actions.click.called
             assert not root.clipboard_clear.called and not action_ui.ImageGrab.grab.called and not sent
-    def slow_failure(name,allowed):
+    def slow_failure(name):
         time.sleep(.45)
         raise FileNotFoundError(name)
-    with patch.object(actions,'launch',side_effect=slow_failure):
+    with patch.object(actions,'discover_app',side_effect=slow_failure):
         pet.entryvar.set('keep this draft')
         ticked=[]
         app.after(20,lambda:ticked.append(True))
@@ -263,7 +264,7 @@ try:
         assert 'Could not save note' in status['text'] and field.get()=='Add a note retry later'
         assert all(str(widget['state'])=='normal' for widget in (field,send,mic,clear))
     run('Find files named Notes');idle();assert app.grab_current();app.grab_current().destroy()
-    def slow_search(arg):
+    def slow_search(arg,deadline,allowed):
         started.set();gate.wait(3)
         return [base/'private.txt'],False
     gate.clear();started.clear()
@@ -277,6 +278,18 @@ try:
     sample.parent.mkdir(exist_ok=True)
     sample.touch()
     assert actions.search('日本')==([sample],False)
+    for revoke in (False,True):
+        gate.clear();started.clear()
+        with patch.object(actions,'folder',slow_folder),patch.object(actions,'SEARCH_SECONDS',.35),patch.object(actions.subprocess,'run') as child:
+            run('Find files named Notes')
+            assert started.is_set()
+            if revoke:change_mode('find','Blocked')
+            else:idle()
+            gate.set();idle();pump(.2)
+            child.assert_not_called()
+            assert ('cancelled' if revoke else 'timed out') in status['text']
+            assert not app.grab_current()
+        prefs=original
     # Simulate enumeration stuck in a system call, even past the soft deadline.
     spawn=actions.subprocess.run
     def stuck_child(argv,**kwargs):
@@ -290,7 +303,7 @@ try:
     for fail in (False,True):
         gate=threading.Event()
         released=threading.Event()
-        def blocked(arg):
+        def blocked(arg,deadline,allowed):
             gate.wait(3)
             released.set()
             if fail:raise OSError()
@@ -305,7 +318,7 @@ try:
             assert released.is_set() and not app.grab_current() and status['text']=='New status'
     for switch in (pet.hide_chat,pet.settings):
         gate=threading.Event()
-        def delayed(arg):
+        def delayed(arg,deadline,allowed):
             gate.wait(2)
             return [],False
         with patch.object(actions,'search',delayed):
@@ -413,10 +426,11 @@ try:
     task='Ask Skydive to keep this task for retry'
     root.clipboard_clear.reset_mock()
     root.clipboard_append.reset_mock()
-    def delayed_launch(name,allowed):
+    def delayed_launch(name):
+        assert threading.get_ident()!=threading.main_thread().ident
         started.set();gate.wait(3)
-        return 'Skydive'
-    with patch.object(actions,'launch',delayed_launch):
+        return name
+    with patch.object(actions,'discover_app',delayed_launch):
         for revoke in ('copy','open',None):
             prefs=original
             gate.clear();started.clear()

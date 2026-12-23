@@ -10,7 +10,6 @@ from local_vision import capture_size
 CAPTURE_SECONDS=8
 CLICK_SECONDS=5
 _uia_slot=threading.Lock()
-_capture_slot=threading.Lock()
 
 def generation(g,required):
     return g['chat_epoch'],tuple(g['permission_generation'][key] for key in required)
@@ -22,14 +21,18 @@ def authorized(g,epoch,required,confirmed):
 
 def capture_hidden(g,windows,scale,ready,delay=250):
     """Hide and restore windows on Tk. Only the worker touches screenshot pixels."""
-    if _capture_slot.locked():
-        g['update']('Previous capture still running · Try again later.')
+    # All slot transitions happen on Tk. A timed-out worker still owns its
+    # slot until its completion event has been consumed.
+    if g.get('_capture_pending'):
+        g['update']('Previous capture still running · Try again later.',g['_capture_pending']=='active')
         return
     # Tk deiconify activates windows on Windows. Keep their mapping and Z order
     # intact so switching apps while the worker runs never redirects typing.
     visible=[(w,w.attributes('-alpha')) for w in windows if w.winfo_ismapped()]
     root=g['app']
     deadline=time.monotonic()+CAPTURE_SECONDS
+    running=False
+    timer=None
     def grab():
         try:
             if time.monotonic()>=deadline:return None
@@ -45,6 +48,7 @@ def capture_hidden(g,windows,scale,ready,delay=250):
         timer=None
         for window,alpha in visible:
             if window.winfo_exists():window.attributes('-alpha',alpha)
+        g['_capture_pending']='expired' if running else None
         if expired or time.monotonic()>=deadline:
             g['update']('Screen capture timed out · Nothing sent.')
             return
@@ -52,21 +56,27 @@ def capture_hidden(g,windows,scale,ready,delay=250):
             g['update']('Screen capture unavailable.')
             return
         ready(image)
+    def finished(image):
+        nonlocal running
+        running=False
+        if timer is None:g['_capture_pending']=None
+        else:complete(image)
     def start():
+        nonlocal running
         if timer is None:return
-        if time.monotonic()>=deadline or not _capture_slot.acquire(blocking=False):
+        if time.monotonic()>=deadline:
             complete(None);return
         def task():
-            try:image=grab()
-            finally:_capture_slot.release()
-            g['events'].put((complete,image))
+            g['events'].put((finished,grab()))
+        running=True
         try:threading.Thread(target=task,daemon=True).start()
-        except RuntimeError:
-            _capture_slot.release()
-            complete(None)
-    for window,_ in visible:window.attributes('-alpha',0)
+        except RuntimeError:finished(None)
     timer=root.after(round(CAPTURE_SECONDS*1000),complete,None,True)
-    root.after(delay,start)
+    g['_capture_pending']='active'
+    try:
+        for window,_ in visible:window.attributes('-alpha',0)
+        root.after(delay,start)
+    except tk.TclError:complete(None)
 
 def _uia_call(fn,*args):
     # Both UI Automation lookups run on fresh worker threads, never on Tk.
@@ -221,18 +231,23 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
                 g['submit'](direct_image=im,screen_question=arg or 'What do you see on my screen?',
                             on_screen_success=clear_submitted)
         capture_hidden(g,windows,g['prefs'].manual_scale if kind=='look' else None,captured)
-    elif kind=='handoff':
-        update('Opening Skydive…',True)
-        def prepared(name):
-            if name is None or not allowed():cancelled();return
+    elif kind in ('handoff','open'):
+        key='skydive' if kind=='handoff' else arg
+        title='Skydive' if key=='skydive' else key
+        update('Opening '+title+'…',True)
+        error='Could not open '+title+'.'
+        def prepared(plan):
+            # No Tk callbacks between the final permission check and Popen.
+            try:name=actions.launch(plan,allowed)
+            except (OSError,ValueError):update(error);return
+            if name is None:cancelled();return
+            if kind=='open':finish('Launch requested · '+name);return
+            if not allowed():cancelled();return
             try:
                 root.clipboard_clear();root.clipboard_append(arg)
                 finish('Task copied · Paste into Skydive with Ctrl+V')
             except tk.TclError:update('Could not copy the task.')
-        g['worker'](lambda:actions.launch('skydive',allowed),prepared,'Could not open Skydive.',cue='work')
-    elif kind=='open':
-        update('Opening '+arg+'…',True)
-        g['worker'](lambda:actions.launch(arg,allowed),lambda name:cancelled() if name is None else finish('Launch requested · '+name),'Could not open '+arg+'.',cue='work')
+        g['worker'](lambda:actions.discover_app(key),prepared,error,cue='work')
     elif kind=='volume':
         actions.volume(arg)
         finish('Volume '+arg)
@@ -279,7 +294,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
             update('Search timed out · Try again.')
         def search():
             # Route errors through the same deadline guard as successful results.
-            try:return actions.search(arg) if allowed() else None
+            try:return actions.search(arg,deadline,allowed) if allowed() else None
             except TimeoutError:return 'Search timed out · Try again.'
             except Exception:return 'Search unavailable.'
         def completed(result):

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from PIL import Image
 from child_env import child_env
-from local_vision import Viewer
+from local_vision import Viewer,probe_devices
 
 
 SERVER="""
@@ -161,7 +161,7 @@ viewer.proc=subprocess.Popen([sys._base_executable,'-c',slow],stdout=subprocess.
 try:
     viewer.port=int(viewer.proc.stdout.readline())
     start=time.monotonic()
-    try:viewer.call('/health',timeout=.7)
+    try:viewer.call('/v1/chat/completions',timeout=.7)
     except TimeoutError:pass
     else:raise AssertionError('Trickling helper escaped the request deadline')
     assert time.monotonic()-start<3 and viewer.proc.poll() is not None
@@ -169,3 +169,64 @@ finally:
     viewer.close()
     viewer.proc.stdout.close()
 print('PASS: slow streaming helper retired at the absolute deadline')
+
+warming=SERVER.replace('def do_GET(self):','''def do_GET(self):
+        if not getattr(self.server,'warmed',False):
+            import time
+            self.server.warmed=True
+            time.sleep(2.3)
+            return''')
+viewer=Viewer(threading.Event())
+proc=subprocess.Popen([sys._base_executable,'-c',warming],stdout=subprocess.PIPE,env=child_env(),
+                      creationflags=subprocess.CREATE_NO_WINDOW)
+try:
+    port=int(proc.stdout.readline())
+    def warming_child(*args,**kwargs):
+        viewer.port=port
+        return proc
+    with patch.object(Path,'is_file',return_value=True), \
+         patch('local_vision.probe_devices',return_value='Vulkan0: NVIDIA GeForce RTX 5060'), \
+         patch('local_vision.guard_server',return_value=None), \
+         patch.object(subprocess,'Popen',side_effect=warming_child) as spawn:
+        viewer.start()
+        spawn.assert_called_once()
+        assert proc.poll() is None and viewer.call('/health')['status']=='ok'
+finally:
+    viewer.stop.set()
+    viewer.close()
+    proc.stdout.close()
+print('PASS: slow health poll retried on the same process')
+
+probe_code="""
+import subprocess,time,sys
+child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)'])
+print(child.pid,flush=True)
+time.sleep(30)
+"""
+spawn_real=subprocess.Popen
+for cancel in (True,False):
+    stop=threading.Event()
+    probes=[]
+    def test_probe(command,**kwargs):
+        assert kwargs['creationflags']&4
+        proc=spawn_real([sys._base_executable,'-c',probe_code],**kwargs)
+        probes.append(proc)
+        return proc
+    import local_vision
+    guard=local_vision.guard_server
+    children=[]
+    def watch_probe(proc):
+        job=guard(proc)
+        until=time.monotonic()+3
+        while time.monotonic()<until:
+            children.extend(psutil.Process(proc.pid).children())
+            if children:break
+            time.sleep(.02)
+        if cancel:stop.set()
+        return job
+    with patch.object(subprocess,'Popen',test_probe),patch('local_vision.guard_server',watch_probe):
+        try:probe_devices(stop,dict(env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW),timeout=.7)
+        except TimeoutError:assert not cancel
+        else:assert cancel
+    assert probes[0].poll() is not None and children and not any(p.is_running() for p in children)
+print('PASS: probe cancellation and timeout reaped descendants')

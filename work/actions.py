@@ -1,7 +1,7 @@
 """Explicit Type T desktop commands. Only parse the current user input."""
 import ctypes as ct
 from ctypes import wintypes as w
-import datetime,json,os,re,subprocess,sys,tempfile,time,winreg
+import datetime,io,json,os,re,subprocess,sys,tempfile,time,winreg
 from pathlib import Path
 from child_env import child_env
 
@@ -110,14 +110,20 @@ def folder(name):
     except OSError:return Path.home()/name
 
 def save_image(image,allowed=None):
+    if allowed is not None and not allowed():return None
     directory=folder('Pictures')/'Type T'
     directory.mkdir(parents=True,exist_ok=True)
+    if allowed is not None and not allowed():return None
+    encoded=io.BytesIO()
+    image.save(encoded,'PNG')
     path=directory/datetime.datetime.now().strftime('Screen %Y-%m-%d %H-%M-%S-%f.png')
     temporary=None
     try:
+        if allowed is not None and not allowed():return None
         with tempfile.NamedTemporaryFile(dir=directory,delete=False) as f:
             temporary=Path(f.name)
-            image.save(f,'PNG')
+            if allowed is not None and not allowed():return None
+            f.write(encoded.getbuffer())
         # Windows rename is atomic and refuses to overwrite an existing capture.
         if allowed is not None and not allowed():return None
         temporary.rename(path)
@@ -138,16 +144,25 @@ def append_note(text,allowed=None):
     return path
 
 SEARCH_SECONDS=8
-def search(term):
+def search(term,deadline=None,allowed=None):
     # Redirected folders can block inside a single directory read. Keep all
     # filesystem enumeration in a child that subprocess.run can kill and reap.
-    end=time.monotonic()+SEARCH_SECONDS
-    roots=[str(folder(k)) for k in ('Desktop','Downloads','Documents','Pictures')]
+    end=time.monotonic()+SEARCH_SECONDS if deadline is None else deadline
+    roots=[]
+    for key in ('Desktop','Downloads','Documents','Pictures'):
+        if allowed is not None and not allowed():return None
+        if time.monotonic()>=end:raise TimeoutError()
+        roots.append(str(folder(key)))
     request=json.dumps([term,roots,end-.5]).encode('ascii')
+    command=[sys.executable,'-I','-S',str(Path(__file__).with_name('file_search.py'))]
+    env=child_env()
+    if allowed is not None and not allowed():return None
+    remaining=end-time.monotonic()
+    if remaining<=0:raise TimeoutError()
     try:
-        result=subprocess.run([sys.executable,'-I','-S',str(Path(__file__).with_name('file_search.py'))],
+        result=subprocess.run(command,
             input=request,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,env=child_env(),timeout=SEARCH_SECONDS)
+            creationflags=subprocess.CREATE_NO_WINDOW,env=env,timeout=remaining)
     except subprocess.TimeoutExpired as exc:raise TimeoutError() from exc
     paths,partial=json.loads(result.stdout)
     return [Path(p) for p in paths],partial
@@ -176,7 +191,7 @@ def trusted_app(name,app):
                 app.get('AppID')==rf'{{6D809377-6AF0-444B-8957-A3773F02200E}}\JetBrains\{title}\bin\rider64.exe')
     return app.get('AppID') in APP_IDS[name]
 
-def launch(name,allowed=None):
+def discover_app(name):
     # Never substitute user text into PowerShell or execute a user-supplied path.
     script='[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress'
     system=Path(os.environ['SystemRoot'])
@@ -187,9 +202,14 @@ def launch(name,allowed=None):
     matches=[a for a in apps if trusted_app(name,a)]
     if len(matches)!=1:raise FileNotFoundError()
     app=matches[0]
-    if allowed is not None and not allowed():return None
-    subprocess.Popen([str(system/'explorer.exe'),'shell:AppsFolder\\'+app['AppID']],env=child_env())
-    return app['Name']
+    return app['Name'],[str(system/'explorer.exe'),'shell:AppsFolder\\'+app['AppID']],child_env()
+
+def launch(plan,allowed):
+    # The caller returns to Tk before checking permissions and launching.
+    name,command,env=plan
+    if not allowed():return None
+    subprocess.Popen(command,env=env)
+    return name
 
 user=ct.WinDLL('user32',use_last_error=True)
 user.WindowFromPoint.argtypes=[w.POINT]

@@ -26,26 +26,29 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
         real=b'{"Name":"Notepad","AppID":"Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"}'
         for entries in (fake,b'['+real+b','+real+b']'):
             probe.return_value=entries
-            try:actions.launch('notepad')
+            try:actions.discover_app('notepad')
             except FileNotFoundError:pass
             else:raise AssertionError('Untrusted or ambiguous app accepted')
             launch.assert_not_called()
         probe.return_value=b'['+fake+b','+real+b']'
-        actions.launch('notepad')
+        plan=actions.discover_app('notepad')
+        assert actions.launch(plan,lambda:False) is None
+        launch.assert_not_called()
+        actions.launch(plan,lambda:True)
         assert launch.call_args.args[0][-1].endswith('Microsoft.WindowsNotepad_8wekyb3d8bbwe!App')
-        try:actions.launch('skydive')
+        try:actions.discover_app('skydive')
         except FileNotFoundError:pass
         else:raise AssertionError('Unregistered app accepted')
         assert launch.call_count==1
         probe.return_value=b'{"Name":"Skydive","AppID":"OpenAI.Codex_2p2nqsd0c76g0!Skydive"}'
-        actions.launch('skydive')
+        actions.launch(actions.discover_app('skydive'),lambda:True)
         check_env(probe.call_args)
         assert launch.call_count==2
         probe.return_value=b'{"Name":"Calculadora","AppID":"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"}'
-        assert actions.launch('calculator')=='Calculadora'
+        assert actions.launch(actions.discover_app('calculator'),lambda:True)=='Calculadora'
         assert launch.call_args.args[0][-1].endswith('Microsoft.WindowsCalculator_8wekyb3d8bbwe!App')
         probe.return_value=b'{"Name":"Calculator","AppID":"untrusted"}'
-        try:actions.launch('calculator')
+        try:actions.discover_app('calculator')
         except FileNotFoundError:pass
         else:raise AssertionError('Untrusted app accepted')
         assert launch.call_count==3
@@ -86,7 +89,8 @@ def wait(timeout=None):
     stop.wait(timeout)
     raise subprocess.TimeoutExpired('probe',timeout)
 proc.wait.side_effect=wait
-with patch.object(Path,'is_file',return_value=True),patch.object(subprocess,'Popen',return_value=proc) as launch:
+with patch.object(Path,'is_file',return_value=True),patch.object(subprocess,'Popen',return_value=proc) as launch, \
+     patch.object(local_vision,'guard_server',return_value=None):
     viewer=local_vision.Viewer(stop,intel=True)
     thread=threading.Thread(target=viewer.start)
     thread.start()

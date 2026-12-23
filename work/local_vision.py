@@ -70,14 +70,17 @@ def changed(a,b):
     return any(x!=y and (i not in b.moving or a.coarse.get(i)!=b.coarse[i])
                for i,(x,y) in enumerate(zip(a.tiles,b.tiles)))
 
-def probe_devices(stop,options):
+def probe_devices(stop,options,timeout=15):
     if stop.is_set():return None
     # Wait for the probe PID, not pipe EOF from any descendants it spawns.
     with tempfile.TemporaryFile() as output:
+        options=dict(options,creationflags=options.get('creationflags',0)|0x4)
         proc=subprocess.Popen([str(EXE),'--list-devices'],stdout=output,
                               stderr=subprocess.STDOUT,**options)
-        deadline=time.monotonic()+15
+        deadline=time.monotonic()+timeout
+        job=None
         try:
+            job=guard_server(proc)
             while not stop.is_set():
                 if time.monotonic()>=deadline:raise TimeoutError('GPU discovery timed out')
                 try:code=proc.wait(timeout=.1)
@@ -86,9 +89,12 @@ def probe_devices(stop,options):
                 output.seek(0)
                 return output.read(1024*1024).decode(errors='replace') if not stop.is_set() else None
         finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=1)
+            try:
+                if job:stop_probe_job(job,proc)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=1)
 
 class OwnershipPending(RuntimeError):
     """The server-side socket is not visible in the Windows TCP table yet."""
@@ -107,6 +113,32 @@ kernel.CreateJobObjectW.restype=wt.HANDLE
 kernel.SetInformationJobObject.argtypes=[wt.HANDLE,ct.c_int,ct.c_void_p,wt.DWORD]
 kernel.AssignProcessToJobObject.argtypes=[wt.HANDLE,wt.HANDLE]
 kernel.CloseHandle.argtypes=[wt.HANDLE]
+kernel.TerminateJobObject.argtypes=[wt.HANDLE,wt.UINT]
+kernel.QueryInformationJobObject.argtypes=[wt.HANDLE,ct.c_int,ct.c_void_p,wt.DWORD,ct.c_void_p]
+
+class JobAccounting(ct.Structure):
+    _fields_=[('times',ct.c_longlong*4),('faults',wt.DWORD),('total',wt.DWORD),
+              ('active',wt.DWORD),('terminated',wt.DWORD)]
+
+def stop_probe_job(job,proc):
+    # Wait for descendants too, including children of an already exited probe.
+    try:
+        try:children=psutil.Process(proc.pid).children(recursive=True) if proc.poll() is None else []
+        except psutil.Error:children=[]
+        if not kernel.TerminateJobObject(job,1):raise ct.WinError(ct.get_last_error())
+        until=time.monotonic()+4
+        # Windows can remove a process from the job before its process handle
+        # signals. Wait for those outstanding handles as well.
+        if children and psutil.wait_procs(children,timeout=4)[1]:
+            raise TimeoutError('GPU helper shutdown timed out')
+        counts=JobAccounting()
+        while True:
+            if not kernel.QueryInformationJobObject(job,1,ct.byref(counts),ct.sizeof(counts),None):
+                raise ct.WinError(ct.get_last_error())
+            if counts.active==0:return
+            if time.monotonic()>=until:raise TimeoutError('GPU discovery cleanup timed out')
+            time.sleep(.02)
+    finally:kernel.CloseHandle(job)
 
 def guard_server(proc):
     # Only the desktop holds the (non-inheritable) job handle. Do not let
@@ -158,10 +190,13 @@ class Viewer:
             # An inactivity timeout alone permits an endless trickle. Keep
             # the original socket even if HTTPConnection detaches it at EOF.
             sock=conn.sock
+            # A slow readiness poll is retryable while the model loads. Only
+            # the overall startup deadline or stalled inference retires it.
+            health=path=='/health'
             def expire():
                 try:sock.shutdown(socket.SHUT_RDWR)
                 except OSError:pass
-                if proc.poll() is None:proc.kill()
+                if not health and proc.poll() is None:proc.kill()
             remaining=deadline-time.monotonic()
             if remaining<=0:
                 expire()
@@ -180,8 +215,9 @@ class Viewer:
                 timer.cancel()
                 timer.join()
                 if time.monotonic()>=deadline:
-                    if proc.poll() is None:proc.kill()
-                    proc.wait(timeout=4)
+                    if not health:
+                        if proc.poll() is None:proc.kill()
+                        proc.wait(timeout=4)
                     raise TimeoutError('Vision request timed out')
         finally:conn.close()
     def start(self,log=subprocess.DEVNULL):
@@ -224,7 +260,9 @@ class Viewer:
         until=time.monotonic()+90
         while not self.stop.wait(.18):
             if self.proc.poll() is not None:raise RuntimeError('GPU model stopped')
-            if time.monotonic()>until:raise TimeoutError()
+            if time.monotonic()>=until:
+                self.close()
+                raise TimeoutError('Vision startup timed out')
             try:
                 if self.call('/health',timeout=min(2,until-time.monotonic()))['status']=='ok':return
             except (OwnershipPending,OSError,KeyError):pass
