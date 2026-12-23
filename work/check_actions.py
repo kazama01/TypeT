@@ -253,6 +253,13 @@ try:
     applications='Open Notepad. Tell me what Calculator does.'
     sound='Turn the volume down while I catch up on email.'
     for name,target,text,quote in [
+            ('open','notepad','Why should I open Notepad?','open Notepad'),
+            ('save','','Ask me before you take a screenshot','take a screenshot'),
+            ('note','Tuesday','Add a note buy milk. My appointment is Tuesday','Add a note buy milk'),
+            ('note','buy milk. My appointment is Tuesday','Add a note buy milk. My appointment is Tuesday',
+             'Add a note buy milk. My appointment is Tuesday'),
+            ('open','notepad',applications,'Open Notepad'),
+            ('volume','down',sound,'Turn the volume down'),
             ('open','calculator',applications,'Open Notepad'),
             ('open','calculator',applications,applications),
             ('volume','up',sound,'Turn the volume down'),
@@ -263,16 +270,17 @@ try:
         assert actions.interpret(proposal,text)[1]
         with patch.object(engine,'reply',return_value=dict(command=proposal)), \
              patch.object(messagebox,'askyesno',return_value=False) as prompt, \
-             patch.object(action_ui,'capture_hidden') as capture:
+             patch.object(action_ui,'capture_hidden') as capture,patch.object(actions,'append_note') as note:
             run(text);idle()
             prompt.assert_called_once()
+            note.assert_not_called()
             capture.assert_not_called()
             actions.launch.assert_not_called()
             actions.volume.assert_not_called()
     for name,target,text,quote in [
-            ('open','notepad',applications,'Open Notepad'),
+            ('open','notepad','Open Notepad','Open Notepad'),
             ('open','chrome','Launch Google Chrome','Launch Google Chrome'),
-            ('volume','down',sound,'Turn the volume down'),
+            ('volume','down','Turn the volume down','Turn the volume down'),
             ('save','','Take a screenshot','Take a screenshot')]:
         proposal=dict(action=name,argument=target,intent='direct',evidence=quote)
         assert actions.interpret(proposal,text)==((name,target),False)
@@ -280,8 +288,10 @@ try:
     question='Rider would be perfect for this. Fire it up, please.'
     assert actions.interpret(dict(action='open',argument='rider',intent='direct',evidence='Fire it up'),question)[1]
     with patch.object(engine,'reply',return_value=dict(command=dict(action='open',argument='rider',
-              intent='direct',evidence=question))),patch.object(actions,'launch') as launch:
+              intent='direct',evidence=question))),patch.object(actions,'launch') as launch, \
+         patch.object(messagebox,'askyesno',return_value=True) as consent:
         run(question);idle()
+        consent.assert_called_once()
         launch.assert_called_once_with('rider',ANY)
     # A result must not survive permission revocation, even after re-enabling.
     started=threading.Event()
@@ -766,7 +776,9 @@ time.sleep(30)"""
         restricted="Look at my screen but don't give the image to any other service"
         for request in (restricted,
                         'Read my screen without disclosing it to another provider',
-                        'Read my screen, but ask me before sending the image',
+                        'Look at my screen, but do not take a photo of it',
+                        'Look at my screen, but do not take a screen shot',
+                        'Look at my screen, but do not send anything over the internet',
                         "Look at my screen and don't send it to GPT",
                         'Look at my screen using only the local model',
                         'Look at my screen using exclusively my local OCR',
@@ -815,11 +827,15 @@ time.sleep(30)"""
                         'Can you see my desktop? No cloud processing.',
                         'Do not look at my screen.'):
             run(request)
-            assert status['text']==actions.SCREEN_SKIPPED and not busy
+            assert status['text']==actions.SCREEN_SKIPPED and not busy,request
             assert field.get()==request
         # A model-requested capture must obey the same restriction.
         ui=dict(globals(),submit=Mock())
-        action_ui.dispatch(ui,('look',restricted))
+        for request in (restricted,'Look at my screen, but do not take a photo of it',
+                        'Look at my screen, but do not take a screen shot'):
+            update('Ready')
+            action_ui.dispatch(ui,('look',request))
+            assert status['text']==actions.SCREEN_SKIPPED,request
         ui['submit'].assert_not_called()
         action_ui.dispatch(globals(),('look','Look at my screen using only the local model'))
         action_ui.dispatch(globals(),('look','Read this window. Do not send anything.'))
@@ -842,8 +858,14 @@ time.sleep(30)"""
         assert not sent
     assert not actions.screen_opt_out('Look at my screen and explain why there is no signal')
     assert not actions.screen_opt_out("Look at my screen but don't give me advice")
-    with patch.object(action_ui,'capture_hidden') as capture:
+    with patch.object(action_ui,'capture_hidden') as capture,patch.object(messagebox,'askyesno',return_value=False) as prompt:
+        action_ui.dispatch(globals(),('look','Read my screen, but ask me before sending the image'))
+        prompt.assert_called_once()
+        capture.assert_not_called()
+        prompt.reset_mock()
+        prompt.return_value=True
         run("Look at my screen and don't change anything")
+        prompt.assert_called_once()
         capture.assert_called_once()
         update('Ready')
     assert not actions.screen_opt_out('Explain the error on my computer')
@@ -864,6 +886,9 @@ time.sleep(30)"""
             run('Look at my screen and '+clause)
             assert status['text']==actions.SCREEN_SKIPPED
         prompt.assert_not_called()
+        run("Look at my screen. Why can't I connect to the internet?")
+        prompt.assert_called_once()
+        prompt.reset_mock()
         run('Look at my screen and only describe the desktop wallpaper')
         prompt.assert_called_once()
         for diagnostic in ("don't change anything","don't click on anything",
@@ -883,7 +908,8 @@ time.sleep(30)"""
             assert not sent and [win.attributes('-alpha') for win in windows]==opacity
             assert 'cancelled' in status['text']
         prefs=original
-    with patch.object(action_ui,'CAPTURE_SECONDS',.85),patch.object(action_ui,'_grab_image',side_effect=stalled) as grab:
+    with patch.object(messagebox,'askyesno',return_value=True), \
+         patch.object(action_ui,'CAPTURE_SECONDS',.85),patch.object(action_ui,'_grab_image',side_effect=stalled) as grab:
         run('Look at my screen and open Rider');pump(.4)
         assert busy and started.is_set() and all(win.attributes('-alpha')==0 for win in windows)
         idle()
@@ -932,7 +958,9 @@ time.sleep(30)"""
             assert not sent and not save.called
             assert [win.attributes('-alpha') for win in windows]==opacity
         prefs=original
-    run('Look at my screen and open Rider');pump(.55);idle()
+    with patch.object(messagebox,'askyesno',return_value=True) as consent:
+        run('Look at my screen and open Rider');pump(.55);idle()
+        consent.assert_called_once()
     assert sent==[('Look at my screen and open Rider',(120,80))] and actions.launch.call_count==1
     assert not field.get()
     stop()

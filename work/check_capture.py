@@ -510,6 +510,15 @@ try:
     with Image.open(next(directory.iterdir())) as png:
         assert png.format=='PNG'
         png.verify()
+    # Even a confident cloud proposal cannot override a request to ask
+    # first, for either a selected preview or an existing OCR description.
+    with patch.object(engine,'reply') as decide,patch.object(messagebox,'askyesno',return_value=False) as consent:
+        decide.return_value=dict(request_screen=dict(processing='cloud',allow_upload=True))
+        field.delete(0,'end');field.insert(0,'Ask me before sharing this preview')
+        submit();idle()
+        consent.assert_called_once()
+        assert shot is old and decide.call_count==1 and len(decide.call_args.args)==1
+        field.delete(0,'end');field.insert(0,'draft text')
     with patch.object(engine,'reply') as decide:
         for choice in (dict(processing='local_only',allow_upload=False),dict(processing='clarify',allow_upload=False),
                        dict(processing='cloud',allow_upload=False),True):
@@ -537,6 +546,11 @@ try:
             if data['allow_screen']:return dict(request_screen=dict(processing='cloud_text',allow_upload=True))
             return engine.reply.return_value
         engine.reply.side_effect=answer
+        with patch.object(messagebox,'askyesno',return_value=False) as consent:
+            submit();idle()
+            consent.assert_called_once()
+            assert len(requests)==1 and requests[0]['local_screen'] is None
+            requests.clear()
         submit();idle()
         assert len(requests)==2 and requests[0]['local_screen'] is None
         assert requests[1]['local_screen']=='synthetic OCR' and not requests[1]['commands']

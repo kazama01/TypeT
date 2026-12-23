@@ -3,7 +3,7 @@ import tkinter as tk
 import sqlite3
 import routing
 import spending,mic_control,mic_settings
-import actions,action_ui
+import actions,action_ui,action_policy
 import web_lookup,webbrowser
 import random
 web_sources=[]
@@ -759,10 +759,11 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
     elif requested_route=='web':
         extracted=web_lookup.query(text,'Keyword only')
         if extracted is not None:text=extracted
-    if (shot is not None or direct_image is not None or live is not None or
+    sharing=action_policy.screen(request_text,preview=shot is not None)
+    if sharing is action_policy.Decision.BLOCK and (
+            shot is not None or direct_image is not None or live is not None or
             'screen' in request_text.casefold() or 'desktop' in request_text.casefold()):
-        if actions.screen_opt_out(request_text):
-            update(actions.SCREEN_SKIPPED);return
+        update(actions.SCREEN_SKIPPED);return
     if requested_route=='astra':use_astra=True
     if requested_route=='web':
         if web_lookup.REFUSAL.search(request_text):
@@ -901,7 +902,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             return
         try:mode=routing.screen_processing(a['request_screen'])
         except ValueError:mode='clarify'
-        if mode=='local_only':
+        if sharing is action_policy.Decision.BLOCK or mode=='local_only':
             update(actions.SCREEN_SKIPPED)
             if pending_live is not None and pending_preview is None:read_scene()
             return
@@ -921,20 +922,24 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         def approved():
             return (action_ui.authorized(globals(),generation,('look',),True)
                     and (pending_preview is not None or live is pending_live))
-        if pending_preview is not None:
-            image=pending_preview
-            route_info.set(f'Screen image · {image.width} × {image.height}')
-        else:
+        if pending_preview is None:
             refresh_scene(pending_live)
             if not scene:
                 update('Still reading locally. Press Send when the view is ready.');return
             description=scene[0]
-            if prefs.permissions['look']=='Ask first':
-                owner=pet.chat if globals().get('pet') and pet.active else app
-                if not messagebox.askyesno('Type T · Local Vision','Share the current screen description and OCR text with GPT?',parent=owner,default='no'):
-                    update('Cancelled · No screen data sent');return
-            if not approved() or field.get()!=submitted or shot is not None:
-                update('Screen request cancelled.');return
+        if sharing is action_policy.Decision.ASK or (pending_preview is None and prefs.permissions['look']=='Ask first'):
+            owner=pet.chat if globals().get('pet') and pet.active else app
+            detail='attached preview' if pending_preview is not None else 'current screen description and OCR text'
+            consent=messagebox.askyesno('Type T · Screen sharing',f'Share the {detail} with GPT?',parent=owner,default='no')
+            if epoch!=chat_epoch:return
+            if not consent:
+                update('Cancelled · No screen data sent');return
+        if not approved() or field.get()!=submitted or shot is not pending_preview:
+            update('Screen request cancelled.');return
+        if pending_preview is not None:
+            image=pending_preview
+            route_info.set(f'Screen image · {image.width} × {image.height}')
+        else:
             data['local_screen']=description
             route_info.set('Local vision · Text summary only')
         screen_allowed=data['_screen_allowed']=approved

@@ -15,7 +15,9 @@ This is a source snapshot. A fresh clone needs local artwork and speech resource
 
 ## Voice and text commands
 
-Ask naturally, for example “Rider would be perfect for this. Fire it up, please.” Luna chooses a reply, one action, or a request for screen context in the normal chat call. The same structured choices apply to the Codex fallback. Type T checks app names and literal arguments locally and applies **Settings → Permissions**. An indirect action can still prompt for confirmation in Automatic mode. Use Ask first for sensitive operations.
+Ask naturally, for example “Rider would be perfect for this. Fire it up, please.” Luna chooses a reply, one action, or a request for screen context in the normal chat call. The same structured choices apply to the Codex fallback. Type T checks each proposed desktop action locally and applies **Settings → Permissions**. This check adds no model call.
+
+**Automatic** can skip confirmation for a simple instruction like “Open Rider” when the full request and the quoted instruction agree on the action and target. For notes, typing, file searches and Skydive tasks, the proposed text must also match the complete argument. Indirect requests, extra sentences and uncertain text boundaries can trigger a confirmation. Review the proposed action and text before approving. Use **Ask first** for sensitive operations.
 
 Ordinary requests, including the contents of notes and typing requests, go to the chat model. For local actions without a chat request, type one of these shortcuts:
 
@@ -24,10 +26,10 @@ Ordinary requests, including the contents of notes and typing requests, go to th
 
 These shortcuts still respect permissions. Voice transcription has its own local or cloud setting. `/look` requests an image for GPT. `/web question` sends the query directly to Codex search. `/astra question` requests Codex reasoning and uses the configured chat backend for spoken delivery. Plain language routing can incur an API charge even if the selected action is blocked or the search itself runs on Codex.
 
-The first routing request excludes the current image and Local Vision text. For a visual answer Type T checks the sharing decision and permissions before a second request. Send + screen approves the selected preview. A local-only decision withholds screen data and can show the local description when Local Vision is running. The question itself still goes to the chat model. Use Blocked to disable sharing or Ask first to review automatic captures.
+The first routing request excludes the current image and Local Vision text. For a visual answer Type T checks the sharing decision and permissions before a second request. Send + screen approves the selected preview. A request to ask before sharing can still prompt. A recognized restriction on capture or sharing blocks the image and OCR, including attached previews. A local-only decision withholds screen data and can show the local description when Local Vision is running. The question itself still goes to the chat model. Use Blocked to disable sharing or Ask first to review automatic captures.
 
 ## Data and checks
 
 Review microphone, capture and action permissions before use. Depending on the selected features, audio, screen content and conversation context can go to external services and incur usage charges. Local history, settings, downloaded models and media are excluded from Git.
 
-Run individual checks from `work` with the same virtual environment, for example `.\.venv\Scripts\python.exe check_affinity.py`. Some checks open windows, register hotkeys or contact live services. Audio and UI fixtures such as `47-0.wav` and `fake.png` must be supplied locally.
+Run `check_policy.py` for offline authorization tests and `check_actions.py` for desktop integration checks. Run individual checks from `work` with the same virtual environment, for example `.\.venv\Scripts\python.exe check_affinity.py`. Some checks open windows, register hotkeys or contact live services. Audio and UI fixtures such as `47-0.wav` and `fake.png` must be supplied locally.

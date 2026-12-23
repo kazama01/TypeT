@@ -30,7 +30,8 @@ try:
             print(question,grab.call_count,en['text'],flush=True)
             assert grab.call_count==2
             stop()
-        assert confirm.call_count==2
+        # The indirect question still needs consent under Automatic.
+        assert confirm.call_count==3
         prefs=replace(prefs,permissions={**prefs.permissions,'look':'Blocked'})
         pet.entryvar.set(test);pet.send_text();idle()
         assert grab.call_count==2

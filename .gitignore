@@ -16,6 +16,8 @@
 !/work/check_vision_transport.py
 !/work/acknowledgments.py
 !/work/action_ui.py
+!/work/action_policy.py
+!/work/check_policy.py
 !/work/actions.py
 !/work/file_search.py
 !/work/isolated.py

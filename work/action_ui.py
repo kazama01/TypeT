@@ -3,7 +3,7 @@ import time,threading
 import tkinter as tk
 import isolated
 from tkinter import messagebox,simpledialog
-import actions
+import actions,action_policy
 from local_vision import capture_size
 
 CAPTURE_SECONDS=8
@@ -255,9 +255,11 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
     owner=pet.chat if floating else root
     field=g['field']
     update=g['update']
-    # Applies to both parsed commands and model-requested screen captures.
-    if kind=='look' and actions.screen_opt_out(arg):
-        update(actions.SCREEN_SKIPPED);return
+    if kind=='look':
+        decision=action_policy.screen(arg)
+        if decision is action_policy.Decision.BLOCK:
+            update(actions.SCREEN_SKIPPED);return
+        confirm=confirm or decision is action_policy.Decision.ASK
     if kind=='unsupported':
         update('App unavailable · See Settings → Permissions → Command examples')
         return
