@@ -1,6 +1,8 @@
 """Exercise both FTS deletion paths on disposable conversation databases."""
 from pathlib import Path
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from contextlib import contextmanager
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -39,6 +41,28 @@ def check_selection(path):
     repaired.save(repaired.chat,'after repair',dict(ja='test',en='test'))
 
 
+def check_concurrent_repair(path):
+    owner=Memory(path)
+    other=Memory(path)
+    old=owner.chat
+    other.delete(old)
+    barrier=Barrier(2,timeout=3)
+    def repair(message):
+        with owner.connection() as db:
+            assert not db.execute('SELECT 1 FROM chats WHERE id=?',(old,)).fetchone()
+        barrier.wait()
+        selected=owner.ensure_chat()
+        owner.save(selected,message,dict(ja='test',en='test'))
+        return selected
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first,second=pool.map(repair,('one','two'))
+    assert first==second==owner.chat==Memory(path).chat
+    assert first not in (old,other.chat)
+    with owner.connection() as db:
+        assert {row[0] for row in db.execute('SELECT id FROM chats')}=={first,other.chat}
+    assert {turn['user'] for turn in owner.turns(first)}=={'one','two'}
+    assert not other.turns(other.chat)
+
 def segments(store):
     with store.connection() as db:
         return b''.join(row[0] for row in db.execute('SELECT block FROM terms_data'))
@@ -65,6 +89,7 @@ def check(path,version):
 
 with TemporaryDirectory() as tmp:
     check_selection(Path(tmp)/'race.db')
+    check_concurrent_repair(Path(tmp)/'repair.db')
     owner=Memory(Path(tmp)/'different-selections.db')
     other=Memory(owner.path)
     old=owner.chat

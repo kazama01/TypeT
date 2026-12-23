@@ -296,6 +296,24 @@ try:
     alpha=app.attributes('-alpha')
     delivered=[]
     attributes=other.attributes
+    schedule=app.after
+    def fail_timer(delay,callback,*args):
+        if callback.__name__==step:raise tk.TclError('timer unavailable')
+        return schedule(delay,callback,*args)
+    def fail_hide(*args):
+        if args==('-alpha',0):raise tk.TclError('hide interrupted')
+        return attributes(*args)
+    for step in ('winfo_children','winfo_ismapped','attributes','complete','hide','start'):
+        if step in ('complete','start'):fault=patch.object(app,'after',side_effect=fail_timer)
+        elif step=='hide':fault=patch.object(other,'attributes',side_effect=fail_hide)
+        else:fault=patch.object(other,step,side_effect=tk.TclError('window disappeared'))
+        with fault as broken,patch.object(action_ui,'_grab_image') as grab:
+            action_ui.dispatch(globals(),('save',''))
+            assert broken.called and 'capture unavailable' in status['text'],step
+            assert not busy and not globals().get('_capture_pending') and not globals().get('_cancel_capture')
+            assert all(str(w['state'])=='normal' for w in (send,mic,screen,field))
+            grab.assert_not_called()
+        assert app.attributes('-alpha')==alpha and other.attributes('-alpha')==1
     failures=[]
     def transient(*args):
         if len(args)==2 and args[0]=='-alpha' and args[1] and not failures:

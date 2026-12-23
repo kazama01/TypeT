@@ -1,10 +1,13 @@
 """Type T text-only conversation store. Each connection belongs to one operation."""
 from pathlib import Path
-import sqlite3, os, re, uuid
+import sqlite3, os, re, threading, uuid
 from contextlib import contextmanager
 
 class Memory:
     def __init__(self, path=None):
+        # Keep database commits and publication of this window's selection
+        # together. Other windows may intentionally use different chats.
+        self._selection=threading.Lock()
         self.path = Path(path) if path else Path(os.environ['LOCALAPPDATA'])/'TypeT'/'memory.sqlite3'
         self.path.parent.mkdir(parents=True,exist_ok=True)
         with self.connection() as db:
@@ -50,37 +53,42 @@ class Memory:
         return ident
 
     def new(self):
-        with self.connection() as db:
-            ident=self._new(db)
-        self.chat=ident
+        with self._selection:
+            with self.connection() as db:
+                ident=self._new(db)
+            self.chat=ident
 
     def ensure_chat(self):
         """Start an empty chat if another instance deleted this one's selection."""
-        ident=self.chat
-        with self.connection() as db:
-            if db.execute('SELECT 1 FROM chats WHERE id=?',(ident,)).fetchone():return ident
-            db.execute('BEGIN IMMEDIATE')
-            ident=self._new(db)
-        self.chat=ident
-        return ident
+        with self._selection:
+            with self.connection() as db:
+                ident=self.chat
+                if db.execute('SELECT 1 FROM chats WHERE id=?',(ident,)).fetchone():return ident
+                db.execute('BEGIN IMMEDIATE')
+                if not db.execute('SELECT 1 FROM chats WHERE id=?',(ident,)).fetchone():
+                    ident=self._new(db)
+            self.chat=ident
+            return ident
 
     def select(self,ident):
-        with self.connection() as db:
-            db.execute('BEGIN IMMEDIATE')
-            if not db.execute('SELECT 1 FROM chats WHERE id=?',(ident,)).fetchone():
-                raise sqlite3.IntegrityError('Chat no longer available')
-            db.execute('UPDATE state SET active=?',(ident,))
-        self.chat=ident
+        with self._selection:
+            with self.connection() as db:
+                db.execute('BEGIN IMMEDIATE')
+                if not db.execute('SELECT 1 FROM chats WHERE id=?',(ident,)).fetchone():
+                    raise sqlite3.IntegrityError('Chat no longer available')
+                db.execute('UPDATE state SET active=?',(ident,))
+            self.chat=ident
 
     def delete(self,ident):
-        selected=self.chat==ident
-        with self.connection() as db:
-            db.execute('DELETE FROM chats WHERE id=?',(ident,))
-            if not self.secure_fts:
-                db.execute("INSERT INTO terms(terms) VALUES('rebuild')")
-            if selected or db.execute('SELECT active FROM state').fetchone()[0]==ident:
-                replacement=self._new(db)
-        if selected:self.chat=replacement
+        with self._selection:
+            selected=self.chat==ident
+            with self.connection() as db:
+                db.execute('DELETE FROM chats WHERE id=?',(ident,))
+                if not self.secure_fts:
+                    db.execute("INSERT INTO terms(terms) VALUES('rebuild')")
+                if selected or db.execute('SELECT active FROM state').fetchone()[0]==ident:
+                    replacement=self._new(db)
+            if selected:self.chat=replacement
 
     def save(self,ident,user,answer):
         with self.connection() as db:

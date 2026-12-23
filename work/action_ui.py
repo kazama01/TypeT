@@ -35,9 +35,6 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
         for child in parent.winfo_children():
             if isinstance(child,tk.Toplevel):yield child
             yield from toplevels(child)
-    # Include existing auxiliary windows, even when owned by the pet chat.
-    candidates=dict.fromkeys([*windows,root,*toplevels(root)])
-    visible=[(w,w.attributes('-alpha')) for w in candidates if w.winfo_ismapped()]
     deadline=time.monotonic()+CAPTURE_SECONDS
     running=False
     timer=None
@@ -104,7 +101,15 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
         running=True
         try:threading.Thread(target=task,daemon=True).start()
         except RuntimeError:finished(None)
-    timer=root.after(round(CAPTURE_SECONDS*1000),complete,None,True)
+    # Snapshot every mapped window before changing the first opacity. A
+    # disappearing auxiliary window or a rejected timer must unlock the UI.
+    try:
+        candidates=dict.fromkeys([*windows,root,*toplevels(root)])
+        visible=[(w,w.attributes('-alpha')) for w in candidates if w.winfo_ismapped()]
+        timer=root.after(round(CAPTURE_SECONDS*1000),complete,None,True)
+    except tk.TclError:
+        g['update']('Screen capture unavailable.')
+        return
     g['_cancel_capture']=cancel
     g['_capture_pending']='active'
     try:
