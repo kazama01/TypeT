@@ -231,7 +231,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
             else:
                 update('Screen ready')
                 g['submit'](direct_image=im,screen_question=arg or 'What do you see on my screen?',
-                            on_screen_success=clear_submitted)
+                            on_screen_success=clear_submitted,screen_allowed=allowed)
         capture_hidden(g,windows,g['prefs'].manual_scale if kind=='look' else None,captured,allowed=allowed)
     elif kind in ('handoff','open'):
         key='skydive' if kind=='handoff' else arg

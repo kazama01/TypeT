@@ -8,6 +8,30 @@ action_ui._grab_image=Mock(return_value=Image.new('RGB',(1280,800),'gray'))
 sd.play=Mock()
 try:
     pet.settings();pump()
+    import _winapi
+    outside=base/'outside';outside.mkdir()
+    note=outside/'Notes.txt';note.write_text('original')
+    for key in ('Pictures','Documents'):
+        parent=base/key;parent.mkdir()
+        link=parent/'Type T'
+        def reject_redirect():
+            try:
+                if key=='Pictures':actions.save_image(Image.new('RGB',(8,8)))
+                else:actions.append_note('never append')
+            except OSError:pass
+            else:raise AssertionError('Redirected destination accepted')
+            assert list(outside.iterdir())==[note] and note.read_text()=='original'
+        _winapi.CreateJunction(str(outside),str(link))
+        try:reject_redirect()
+        finally:link.rmdir()
+        try:link.symlink_to(outside,target_is_directory=True)
+        except OSError as exc:
+            if exc.winerror!=1314:raise
+            with patch.object(Path,'is_symlink',return_value=True):reject_redirect()
+            link.rmdir()
+        else:
+            try:reject_redirect()
+            finally:link.unlink()
     class BadImage:
         def save(self,file,format):
             file.write(b'partial PNG')

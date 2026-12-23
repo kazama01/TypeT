@@ -24,6 +24,10 @@ def verify_click_guards():
         control.return_value=(ident,invoke)
         target=actions.window_info(point)
         assert target
+        # The desktop PID differs from the isolated helper's PID.
+        assert actions.window_info(point,desktop_pid=target[2]) is None
+        assert not actions.click(point,target,desktop_pid=target[2])
+        assert actions.window_info(point,desktop_pid=target[2]+1)==target
         control.return_value=None
         assert actions.click(point,target) is False
         control.side_effect=[(ident,invoke),(((1,3),*ident[1:]),invoke)]

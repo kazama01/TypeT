@@ -84,13 +84,13 @@ def main():
         import actions
         point=tuple(args[0])
         if operation=='inspect':
-            result=actions.window_info(point)
+            result=actions.window_info(point,parent)
             if result and result[2]==parent:result=None
         else:
             raw=args[1]
             identity=raw[4]
             target=(*raw[:4],(tuple(identity[0]),*identity[1:]))
-            result=target[2]!=parent and actions.click(point,target,args[2],begin)
+            result=target[2]!=parent and actions.click(point,target,args[2],begin,parent)
     elif operation=='search':
         from file_search import matches
         result=matches(*args)

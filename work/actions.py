@@ -110,22 +110,33 @@ def folder(name):
             return Path(os.path.expandvars(winreg.QueryValueEx(k,value)[0]))
     except OSError:return Path.home()/name
 
+def output_directory(name):
+    directory=folder(name)/'Type T'
+    directory.mkdir(parents=True,exist_ok=True)
+    check_directory(directory)
+    return directory
+
+def check_directory(directory):
+    if directory.is_symlink() or directory.is_junction():
+        raise OSError('Redirected Type T output folder')
+
 def save_image(image,allowed=None):
     if allowed is not None and not allowed():return None
-    directory=folder('Pictures')/'Type T'
-    directory.mkdir(parents=True,exist_ok=True)
+    directory=output_directory('Pictures')
     if allowed is not None and not allowed():return None
     encoded=io.BytesIO()
     image.save(encoded,'PNG')
     path=directory/datetime.datetime.now().strftime('Screen %Y-%m-%d %H-%M-%S-%f.png')
     temporary=None
     try:
+        check_directory(directory)
         if allowed is not None and not allowed():return None
         with tempfile.NamedTemporaryFile(dir=directory,delete=False) as f:
             temporary=Path(f.name)
             if allowed is not None and not allowed():return None
             f.write(encoded.getbuffer())
         # Windows rename is atomic and refuses to overwrite an existing capture.
+        check_directory(directory)
         if allowed is not None and not allowed():return None
         temporary.rename(path)
         temporary=None
@@ -135,9 +146,8 @@ def save_image(image,allowed=None):
 
 def append_note(text,allowed=None):
     if allowed is not None and not allowed():return None
-    path=folder('Documents')/'Type T'/'Notes.txt'
-    path.parent.mkdir(exist_ok=True,parents=True)
-    if path.is_symlink() or path.parent.is_junction():raise OSError()
+    path=output_directory('Documents')/'Notes.txt'
+    if path.is_symlink():raise OSError()
     if allowed is not None and not allowed():return None
     with path.open('a',encoding='utf8') as f:
         if allowed is not None and not allowed():return None
@@ -237,20 +247,20 @@ def control_at(point):
         # Providers can disappear mid-query. Never fall back to window identity.
         return None
 
-def native_window(point):
+def native_window(point,desktop_pid=None):
     h=user.WindowFromPoint(w.POINT(*point))
     root=user.GetAncestor(h,2)
     pid=w.DWORD()
-    if not root or not user.GetWindowThreadProcessId(root,ct.byref(pid)) or pid.value==os.getpid():return None
+    if not root or not user.GetWindowThreadProcessId(root,ct.byref(pid)) or pid.value in (os.getpid(),desktop_pid):return None
     title=ct.create_unicode_buffer(256)
     user.GetWindowTextW(root,title,len(title))
     return h,root,pid.value,title.value
 
-def window_info(point):
-    native=native_window(point)
+def window_info(point,desktop_pid=None):
+    native=native_window(point,desktop_pid)
     if not native:return None
     control=control_at(point)
-    if not control or native_window(point)!=native:return None
+    if not control or native_window(point,desktop_pid)!=native:return None
     # Pass only value data across worker apartments.
     return (*native,control[0])
 
@@ -262,12 +272,12 @@ def click_input_clear():
     # All mouse buttons, Shift, Ctrl, Alt and both Windows keys.
     return not any(user.GetAsyncKeyState(k)&0x8000 for k in (1,2,4,5,6,16,17,18,91,92))
 
-def click(point,target,confirmed=False,begin=None):
+def click(point,target,confirmed=False,begin=None,desktop_pid=None):
     # Invoke the element we actually verified. Never inject global mouse input.
-    if not target or not click_input_clear() or window_info(point)!=target:return False
+    if not target or not click_input_clear() or window_info(point,desktop_pid)!=target:return False
     control=control_at(point)
     if not control or control[0]!=target[4]:return False
-    if native_window(point)!=target[:4] or not click_input_clear():return False
+    if native_window(point,desktop_pid)!=target[:4] or not click_input_clear():return False
     # The confirmation dialog itself can move the pointer off the approved control.
     if not confirmed and not cursor_at(point):return False
     if begin is not None and not begin():return False

@@ -16,6 +16,7 @@ astra_next=False
 astra_notes=''
 chat_epoch=0
 permission_generation=dict.fromkeys(actions.ACTIONS,0)
+cloud_generation=0
 from memory import Memory
 from local_vision import Viewer,capture_size,fingerprint,changed
 from tkinter import messagebox
@@ -388,7 +389,7 @@ def worker(fn,done,error='Something went wrong. Please retry.',cue=None):
     finished=threading.Event()
     def task():
         try:events.put((done,fn()))
-        except routing.UncertainDelivery as e:
+        except (routing.UncertainDelivery,routing.ScreenCancelled) as e:
             events.put((update,str(e)))
         except Exception as e:
             events.put((lambda msg:update(msg),error+' ('+type(e).__name__+')'))
@@ -625,7 +626,7 @@ def show_history():
     items.bind('<<ListboxSelect>>',render);items.bind('<Double-Button-1>',choose)
     refresh()
 
-def submit(direct_image=None,requested_route=None,*,screen_question=None,on_screen_success=None):
+def submit(direct_image=None,requested_route=None,*,screen_question=None,on_screen_success=None,screen_allowed=None):
     global astra_pending,astra_next,pending_label,idle_context
     if busy:return
     ident=None
@@ -699,6 +700,12 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
     except sqlite3.Error:
         update('Could not read history. Check local storage.');return
     data=dict(text=text[:900],astra=use_astra,web=web,local_screen=summary,fast=fast.get(),**context)
+    if image is not None:
+        if screen_allowed is None:
+            # Send + screen is an explicit approval of the attached preview.
+            generation=action_ui.generation(globals(),('look',))
+            screen_allowed=lambda:action_ui.authorized(globals(),generation,('look',),True)
+        data['_screen_allowed']=screen_allowed
     data['commands']=not background_turn and image is None and len(text)<=900
     data['allow_screen']=(not background_turn and image is None and len(text)<=900
                           and prefs.permissions.get('look') in ('Automatic','Ask first'))
@@ -732,6 +739,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             except sqlite3.Error:save_failed.set()
         events.put((captions_ready,a))
     def generate():
+        routing.check_screen(image,screen_allowed)
         if image is None:return engine.reply(data,on_text=notify)
         with tempfile.TemporaryDirectory(prefix='TypeT-') as tmp:
             f=Path(tmp)/'screen.png';image.save(f,compress_level=1);return engine.reply(data,f,on_text=notify)
@@ -783,6 +791,9 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         if busy or stream is not None or speech is not None or app.grab_current():
             app.after(250,arrive,a);return
         astra_pending=False
+        if isinstance(a,routing.ScreenCancelled):
+            route_info.set(task_label+' · Cancelled')
+            status.config(text=str(a));return
         if isinstance(a,routing.UncertainDelivery):
             route_info.set(task_label+' · Delivery uncertain')
             status.config(text=str(a));return
@@ -804,7 +815,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             pet.opened=True;pet.show_chat()
     def background():
         try:a=generate()
-        except routing.UncertainDelivery as error:
+        except (routing.UncertainDelivery,routing.ScreenCancelled) as error:
             events.put((arrive,error))
             return
         except Exception:a=None
@@ -836,13 +847,18 @@ def record(cancel=False):
         if cancel:
             chunks.clear();update('Recording cancelled · Nothing sent');return
         update('Transcribing · GPT-Transcribe' if prefs.cloud_voice else f'Transcribing locally · {engine.speech_name}',True)
+        recording_prefs=prefs
+        consent=cloud_generation
+        def cloud_allowed():
+            return (consent==cloud_generation and prefs.cloud_voice and
+                    (not recording_prefs.cloud_vocabulary or prefs.cloud_vocabulary))
         def listen():
             buf=io.BytesIO()
             with wave.open(buf,'wb') as w:
                 w.setparams((1,2,rate,0,'NONE',''));w.writeframes(b''.join(chunks))
             buf.seek(0)
             chunks.clear()
-            return engine.recognize(buf,prefs)
+            return engine.recognize(buf,recording_prefs,cloud_allowed)
         def ready(result):
             global last_recognizer
             t,last_recognizer=result
@@ -1001,7 +1017,7 @@ restart_idle()
 hotkey=prefs.register(mic_pressed)
 mic_hint=prefs.hint(hotkey)
 def save_preferences(new):
-    global prefs,hotkey,mic_hint,latest,scene
+    global prefs,hotkey,mic_hint,latest,scene,cloud_generation
     hotkey=mic_settings.apply(hotkey,new,mic_pressed)
     switch_model=new.speech_model!=prefs.speech_model
     if new.background_volume!=prefs.background_volume and speech is not None:
@@ -1010,6 +1026,8 @@ def save_preferences(new):
     rescale=new.live_scale!=prefs.live_scale or new.enlarge_text!=prefs.enlarge_text
     for key in permission_generation:
         if prefs.permissions.get(key)!=new.permissions.get(key):permission_generation[key]+=1
+    if (prefs.cloud_voice,prefs.cloud_vocabulary,prefs.vocabulary)!=(new.cloud_voice,new.cloud_vocabulary,new.vocabulary):
+        cloud_generation+=1
     prefs=new
     restart_idle()
     if live is not None and rescale:
@@ -1021,10 +1039,11 @@ def save_preferences(new):
     footer.config(text=mic_hint+'  ·  '+('Astra notes' if astra_notes else '/astra')+'  ·  VOICEVOX:ナースロボ＿タイプＴ')
     status.config(text='Ready  ·  Settings saved')
     if globals().get('pet'):pet.last=None
+    if switch_model:ticket=engine.reserve_speech()
     if switch_model and engine.speech_name!=new.speech_model:
         update('Loading '+new.speech_model+'…',True)
-        worker(lambda:engine.select_speech(new.speech_model),
-               lambda _:update('Ready · '+new.speech_model+' loaded'),
+        worker(lambda:engine.select_speech(new.speech_model,ticket=ticket),
+               lambda selected:selected and ticket==engine.speech_generation and update('Ready · '+new.speech_model+' loaded'),
                'Model unavailable · Still using '+engine.speech_name)
 app.protocol('WM_DELETE_WINDOW',close)
 update('Loading local speech models…',True)

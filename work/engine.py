@@ -10,11 +10,21 @@ p=Path('voicevox_core')
 s=Synthesizer(Onnxruntime.load_once(filename=str(next(p.rglob('*.dll')).resolve())),OpenJtalk(str(next(p.rglob('sys.dic')).parent)),acceleration_mode="CPU",cpu_num_threads=2)
 with VoiceModelFile.open(str(next(p.rglob('11.vvm')))) as m: s.load_voice_model(m)
 speech_lock=threading.Lock()
+speech_generation=0
+def reserve_speech():
+    global speech_generation
+    with speech_lock:
+        speech_generation+=1
+        return speech_generation
+
 whisper=None
 speech_name=None
-def select_speech(name):
+def select_speech(name,*,ticket=None):
     global whisper,speech_name
-    if name==speech_name:return
+    if ticket is None:ticket=reserve_speech()
+    with speech_lock:
+        if ticket!=speech_generation:return False
+        if name==speech_name:return True
     if name=='small.en':
         folder=root/'speech-small.en'
     elif name=='base.en':
@@ -22,10 +32,15 @@ def select_speech(name):
     else:raise ValueError('Unknown speech model')
     if not (folder/'model.bin').is_file():raise FileNotFoundError(name)
     model=WhisperModel(str(folder),device='cpu',compute_type='int8',cpu_threads=4,local_files_only=True)
-    with speech_lock:whisper,speech_name=model,name
+    with speech_lock:
+        if ticket!=speech_generation:return False
+        whisper,speech_name=model,name
+        return True
 
 VSR_VARIANT=re.compile(r'(?<!\w)(?:[pb][. -]*s[. -]*[lr]|v[. -]*s[. -]*l|the s[. -]*r|fierce art)(?!\w)',re.I)
-def recognize(buf,prefs):
+class CloudRevoked(Exception):pass
+
+def recognize(buf,prefs,cloud_allowed=None):
     with speech_lock:model,source=whisper,speech_name
     if prefs.cloud_voice:
         try:
@@ -41,7 +56,12 @@ def recognize(buf,prefs):
                 if 'keywords' in params:hints['keywords']=keywords
                 elif 'prompt' in params:hints['prompt']=', '.join(keywords)
                 else:raise TypeError('Transcription vocabulary unsupported')
-            result=create(model='gpt-transcribe',file=('voice.wav',buf.getvalue(),'audio/wav'),timeout=8,**hints)
+            recording=('voice.wav',buf.getvalue(),'audio/wav')
+            if cloud_allowed is not None and not cloud_allowed():
+                raise CloudRevoked()
+            result=create(model='gpt-transcribe',file=recording,timeout=8,**hints)
+        except CloudRevoked:
+            source='Local fallback · Cloud permission changed'
         except Exception as exc:
             code=getattr(exc,'status_code',None)
             if isinstance(exc,(TypeError,ValueError,AttributeError)) or code in (400,401,403,404,422):
@@ -80,6 +100,8 @@ def idle_line(topic,recent):
     return render_reply(parts)
 
 def reply(data,image=None,on_text=None):
+    screen_allowed=data.get('_screen_allowed')
+    routing.check_screen(image,screen_allowed)
     if data.get('web'):
         import web_lookup
         parts,links,count=web_lookup.run(cli,data['text'],routing.ASTRA if data.get('astra') else routing.LUNA)
@@ -119,7 +141,8 @@ def reply(data,image=None,on_text=None):
     else:prompt+='Do not invoke tools.\n'
     prompt+=json.dumps(dict(local_screen=None if analysis else data.get("local_screen"),older_matches=data.get("recalled",[]),recent=data.get("history",[])[-6:],current=text,findings=analysis),ensure_ascii=False)
     commands=bool(data.get('commands') and image is None and not analysis)
-    parts,route=routing.deliver(cli,prompt,image,data.get("fast",False),allow_screen=allow_screen,commands=commands)
+    parts,route=routing.deliver(cli,prompt,image,data.get("fast",False),allow_screen=allow_screen,
+                                commands=commands,screen_allowed=screen_allowed)
     if commands and route=='Command requested':return {'command':parts}
     if parts is None and allow_screen:return {'request_screen':True}
     answer=render_reply(parts,on_text)

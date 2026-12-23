@@ -20,7 +20,14 @@ def configured_key():
     if not KEY_FILE.is_file():return None
     return dotenv_values(KEY_FILE,interpolate=False).get('OPENAI_API_KEY') or None
 
-def codex(cli,prompt,model,image=None,fast=False,*,schema='mixed_reply.json'):
+class ScreenCancelled(RuntimeError):
+    def __init__(self):
+        super().__init__('Screen request cancelled · Chat or permissions changed')
+
+def check_screen(image,allowed):
+    if image is not None and allowed is not None and not allowed():raise ScreenCancelled()
+
+def codex(cli,prompt,model,image=None,fast=False,*,schema='mixed_reply.json',screen_allowed=None):
     args=[cli,'exec','-m',model,'-c','service_tier="priority"' if fast else 'service_tier="default"',
           '--disable','plugins','--ephemeral','--ignore-user-config','--skip-git-repo-check','-s','read-only',
           '-c','features.shell_tool=false','-c','features.apps=false','-c',
@@ -29,7 +36,9 @@ def codex(cli,prompt,model,image=None,fast=False,*,schema='mixed_reply.json'):
     if model==LUNA:args+=['--output-schema',str(schema)]
     if image:args+=['--image',str(image)]
     env=child_env()
-    result=subprocess.run(args+['-'],cwd=BASE/'chat',input=prompt.encode(),capture_output=True,
+    payload=prompt.encode()
+    check_screen(image,screen_allowed)
+    result=subprocess.run(args+['-'],cwd=BASE/'chat',input=payload,capture_output=True,
         env=env,timeout=150 if model==ASTRA else 90,creationflags=subprocess.CREATE_NO_WINDOW)
     if result.returncode or not result.stdout.strip():raise RuntimeError('Codex unavailable')
     return result.stdout.decode().strip()
@@ -40,7 +49,8 @@ def investigate(cli,data,image):
             'Do not disclose secrets. Give the conclusion, evidence, uncertainty and actionable next step '
             'in concise English, up to 180 words. Do not claim to have examined anything beyond the inputs.\n')
     context={k:data.get(k) for k in ('text','local_screen','history','recalled')}
-    return codex(cli,prompt+json.dumps(context,ensure_ascii=False),ASTRA,image)[:3500]
+    return codex(cli,prompt+json.dumps(context,ensure_ascii=False),ASTRA,image,
+                 screen_allowed=data.get('_screen_allowed'))[:3500]
 
 _client=None
 _lock=threading.Lock()
@@ -119,7 +129,8 @@ def unpack_selection(name,args,allowed,label):
     if name=='speak_reply':return args['parts'],label
     raise ValueError('Unexpected tool request')
 
-def deliver(cli,prompt,image,fast,*,api_only=False,allow_screen=False,commands=False):
+def deliver(cli,prompt,image,fast,*,api_only=False,allow_screen=False,commands=False,screen_allowed=None):
+    check_screen(image,screen_allowed)
     key=configured_key()
     tools_enabled=(commands or allow_screen) and image is None
     allowed=[REPLY_TOOL]
@@ -139,7 +150,9 @@ def deliver(cli,prompt,image,fast,*,api_only=False,allow_screen=False,commands=F
         options=(dict(tools=allowed,tool_choice='required',parallel_tool_calls=False,instructions=policy)
                  if tools_enabled else dict(text={'format':dict(type='json_schema',name='type_t',strict=True,schema=SCHEMA)}))
         try:
-            result=api_client(key).responses.create(
+            create=api_client(key).responses.create
+            check_screen(image,screen_allowed)
+            result=create(
                 model=LUNA,store=False,reasoning={'effort':'none'},max_output_tokens=650,
                 service_tier='priority' if fast else 'default',
                 input=[dict(role='user',content=content)],**options)
@@ -162,5 +175,5 @@ def deliver(cli,prompt,image,fast,*,api_only=False,allow_screen=False,commands=F
     if tools_enabled:
         name,args=codex_selection(cli,prompt,fast,allowed,policy)
         return unpack_selection(name,args,allowed,label)
-    raw=codex(cli,prompt,LUNA,image,fast)
+    raw=codex(cli,prompt,LUNA,image,fast,screen_allowed=screen_allowed)
     return json.loads(raw)['parts'],label
