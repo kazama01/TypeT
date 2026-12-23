@@ -92,6 +92,26 @@ try:
     assert results==[None,None] and not list(directory.iterdir())
     notes=base/'Documents'/'Type T'/'Notes.txt'
     assert not notes.exists()
+    # Try to swap out both the validated folder and its parent at the
+    # last possible instant before opening either kind of private file.
+    for owner,method,folder_path in ((actions,'_open_note',notes.parent),
+                                      (actions.tempfile,'NamedTemporaryFile',directory)):
+        original_open=getattr(owner,method)
+        attempts=[]
+        def replace_parent(*args,**kw):
+            for parent in (folder_path,folder_path.parent):
+                moved=parent.with_name('moved')
+                try:parent.rename(moved)
+                except PermissionError:attempts.append(parent)
+                else:
+                    moved.rename(parent)
+                    raise AssertionError('Output ancestor could be replaced')
+            return original_open(*args,**kw)
+        with patch.object(owner,method,replace_parent):
+            result=actions.append_note('sample') if owner is actions else actions.save_image(Image.new('RGB',(8,8)))
+        assert attempts==[folder_path,folder_path.parent] and result.is_file()
+        result.unlink()
+        assert list(outside.iterdir())==[note] and note.read_text()=='original'
     seed=b'complete\r\n'
     notes.write_bytes(seed)
     actual_note=actions._open_note

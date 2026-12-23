@@ -1,5 +1,6 @@
 """Explicit Type T desktop commands. Only parse the current user input."""
 import ctypes as ct
+from contextlib import contextmanager,ExitStack
 from ctypes import wintypes as w
 import datetime,io,json,os,re,subprocess,sys,tempfile,threading,time,winreg
 from pathlib import Path
@@ -113,24 +114,41 @@ def folder(name):
             return Path(os.path.expandvars(winreg.QueryValueEx(k,value)[0]))
     except OSError:return Path.home()/name
 
+@contextmanager
 def output_directory(name):
+    import _winapi
     directory=folder(name)/'Type T'
-    check_directory(directory)
-    directory.mkdir(parents=True,exist_ok=True)
-    check_directory(directory)
-    return directory
-
-def check_directory(directory):
     # Reject UNC/device paths before any filesystem probe. Drive letters may
     # also map to a remote share. Permit removable, fixed and RAM drives.
     if (not directory.is_absolute() or not re.fullmatch('[A-Za-z]:',directory.drive)
             or '..' in directory.parts or ct.windll.kernel32.GetDriveTypeW(directory.anchor) not in (2,3,6)):
         raise OSError('Type T output requires a local drive')
-    current=Path(directory.anchor)
-    for part in directory.parts[1:]:
-        current=current/part
-        if current.is_symlink() or current.is_junction():
-            raise OSError('Redirected Type T output folder')
+    with ExitStack() as handles:
+        current=Path(directory.anchor)
+        for part in directory.parts[1:]:
+            current=current/part
+            check_directory(current)
+            # Descend one component at a time. Open the entry itself with
+            # LIST_DIRECTORY | READ_ATTRIBUTES and no FILE_SHARE_DELETE.
+            # Holding every ancestor prevents replacement until publication.
+            def pin():
+                return _winapi.CreateFile(str(current),0x81,3,0,3,0x02200000,0)
+            try:handle=pin()
+            except FileNotFoundError:
+                try:current.mkdir()
+                except FileExistsError:pass
+                handle=pin()
+            handles.callback(_winapi.CloseHandle,handle)
+            info=(w.DWORD*2)()  # FileAttributeTagInfo
+            if not kernel.GetFileInformationByHandleEx(handle,9,ct.byref(info),ct.sizeof(info)):
+                raise ct.WinError(ct.get_last_error())
+            if not info[0]&0x10 or info[1]&0x20000000:  # name-surrogate reparse tag
+                raise OSError('Redirected Type T output folder')
+        yield directory
+
+def check_directory(directory):
+    if directory.is_symlink() or directory.is_junction():
+        raise OSError('Redirected Type T output folder')
 
 # Disk operations take only their own worker lock. Tk pauses new admissions
 # before checking locked(), then applies generation changes once writes finish.
@@ -152,7 +170,10 @@ def _remove_capture(path):
 
 def save_image(image,allowed=None):
     if allowed is not None and not allowed():return None
-    directory=output_directory('Pictures')
+    with output_directory('Pictures') as directory:
+        return _save_image(directory,image,allowed)
+
+def _save_image(directory,image,allowed):
     if allowed is not None and not allowed():return None
     encoded=io.BytesIO()
     image.save(encoded,'PNG')
@@ -192,7 +213,10 @@ def _open_note(path):
 _note_writer=threading.Lock()
 def append_note(text,allowed=None):
     if allowed is not None and not allowed():return None
-    path=output_directory('Documents')/'Notes.txt'
+    with output_directory('Documents') as directory:
+        return _append_note(directory/'Notes.txt',text,allowed)
+
+def _append_note(path,text,allowed):
     data=(text+os.linesep).encode('utf8')
     # Serialize through close, but release the commit lock after the single
     # unbuffered append. Closing cannot flush any further note data.
@@ -380,6 +404,7 @@ def click(point,target,confirmed=False,begin=None,desktop_pid=None):
     return True
 
 kernel=ct.WinDLL('kernel32',use_last_error=True)
+kernel.GetFileInformationByHandleEx.argtypes=[w.HANDLE,ct.c_int,ct.c_void_p,w.DWORD]
 kernel.OpenProcess.argtypes=[w.DWORD,w.BOOL,w.DWORD]
 kernel.OpenProcess.restype=w.HANDLE
 kernel.CloseHandle.argtypes=[w.HANDLE]

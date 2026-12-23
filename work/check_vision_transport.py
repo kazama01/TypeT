@@ -74,6 +74,28 @@ with subprocess.Popen([sys.executable,'-c',parent_code,SERVER],stdin=subprocess.
         if child.is_running():child.kill()
 print('PASS: abrupt parent exit closed the synthetic server and listener')
 
+# Exit before guard_server can run or resume the new process. Job ownership
+# must already be in effect while the probe is suspended.
+probe_parent="""
+import os,sys,tempfile,subprocess,local_vision
+with tempfile.TemporaryFile() as output:
+    p=local_vision.spawn_probe([sys._base_executable,'-I','-S','-c','pass'],stdout=output,
+        env=local_vision.child_env(),creationflags=subprocess.CREATE_NO_WINDOW)
+    print(p.pid,flush=True)
+    sys.stdin.readline()
+    os._exit(0)
+"""
+with subprocess.Popen([sys.executable,'-c',probe_parent],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                      env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW) as parent:
+    child=psutil.Process(int(parent.stdout.readline()))
+    try:
+        assert child.is_running()
+        parent.communicate(b'\n',timeout=5)
+        child.wait(timeout=4)
+    finally:
+        if child.is_running():child.kill()
+print('PASS: suspended GPU probe already owned when its parent exited')
+
 viewer=Viewer(threading.Event())
 # The Windows venv launcher delegates to a different PID. Launch Python directly.
 proc=subprocess.Popen([sys._base_executable,'-c',SERVER],stdout=subprocess.PIPE,env=child_env(),
@@ -233,12 +255,13 @@ print(child.pid,flush=True)
 time.sleep(30)
 """
 spawn_real=subprocess.Popen
+spawn_suspended=local_vision.spawn_probe
 for cancel in (True,False):
     stop=threading.Event()
     probes=[]
     def test_probe(command,**kwargs):
         assert kwargs['creationflags']&4
-        proc=spawn_real([sys._base_executable,'-c',probe_code],**kwargs)
+        proc=spawn_suspended([sys._base_executable,'-c',probe_code],**kwargs)
         probes.append(proc)
         return proc
     import local_vision
@@ -253,7 +276,7 @@ for cancel in (True,False):
             time.sleep(.02)
         if cancel:stop.set()
         return job
-    with patch.object(subprocess,'Popen',test_probe),patch('local_vision.guard_server',watch_probe):
+    with patch.object(local_vision,'spawn_probe',test_probe),patch('local_vision.guard_server',watch_probe):
         try:probe_devices(stop,dict(env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW),timeout=.7)
         except TimeoutError:assert not cancel
         else:assert cancel
@@ -290,7 +313,8 @@ ready=Path(sys.argv[2])
 while not ready.exists() or not ready.stat().st_size:time.sleep(.005)
 """
     def launch_probe(command,**kwargs):
-        return spawn_real([sys._base_executable,'-I','-S','-c',successful_probe,
+        launch=spawn_real if apps else spawn_suspended
+        return launch([sys._base_executable,'-I','-S','-c',successful_probe,
                            child_code,str(ready),str(rewind),str(spawn_now),str(outcome)],**kwargs)
     terminate=local_vision.kernel.TerminateJobObject
     def race_termination(job,code):
@@ -310,6 +334,7 @@ while not ready.exists() or not ready.stat().st_size:time.sleep(.005)
             assert not psutil.pid_exists(int(ready.read_text()))
             return result
         with patch.object(subprocess,'Popen',launch_probe),patch.object(tempfile,'TemporaryFile',return_value=output), \
+             patch.object(local_vision,'spawn_probe',launch_probe), \
              patch.object(output,'seek',checked_seek), \
              patch.object(local_vision.kernel,'TerminateJobObject',race_termination), \
              patch.object(local_vision.kernel,'CloseHandle',wraps=local_vision.kernel.CloseHandle) as closed:

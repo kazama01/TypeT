@@ -131,11 +131,19 @@ def _dispatch_click(g,ask,finish):
         invoking=False
         completed=None
         def begin():
-            nonlocal invoking
-            with lock:
-                if invoking or completed is not None or not pending or time.monotonic()>=deadline or not valid(confirmed):return False
-                invoking=True
-                return True
+            # Settings and chat generations change on Tk. Issue the one-shot
+            # grant there too, without yielding between validation and commit.
+            decided=threading.Event()
+            granted=False
+            def grant(_):
+                nonlocal invoking,granted
+                try:
+                    with lock:
+                        if pending and completed is None and not invoking and time.monotonic()<deadline and valid(confirmed):
+                            invoking=granted=True
+                finally:decided.set()
+            g['events'].put((grant,None))
+            return decided.wait(max(0,deadline-time.monotonic())) and granted
         def settle(_=None):
             nonlocal pending
             with lock:
@@ -152,7 +160,7 @@ def _dispatch_click(g,ask,finish):
         def task():
             nonlocal completed
             try:
-                try:result=_uia_call(operation,args,deadline,lambda:valid(confirmed or operation=='inspect'),begin)
+                try:result=_uia_call(operation,args,deadline,lambda:invoking or valid(confirmed or operation=='inspect'),begin)
                 except Exception:result=None if invoking else False
                 with lock:completed=(time.monotonic(),result)
             finally:_uia_slot.release()
@@ -189,6 +197,17 @@ def _dispatch_click(g,ask,finish):
                 update('Click cancelled');return
         root.after(180,perform,target,confirm)
     bounded('inspect',[point],inspected)
+
+def copy_text(text):
+    from winrt.windows.applicationmodel.datatransfer import Clipboard,ClipboardContentOptions,DataPackage
+    package=DataPackage()
+    package.set_text(text)
+    # Publish a fully formed package in one operation. Never empty the old
+    # clipboard or read its contents to make a backup.
+    if not Clipboard.set_content_with_options(package,ClipboardContentOptions()):
+        raise OSError('Clipboard unavailable')
+    try:Clipboard.flush()
+    except OSError:pass  # Already published. Windows may still need the app to stay open.
 
 def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
     kind,arg=command
@@ -282,8 +301,8 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
         def prepared(plan):
             if plan is None or not allowed():cancelled();return
             if kind=='handoff':
-                try:root.clipboard_clear();root.clipboard_append(arg)
-                except tk.TclError:
+                try:copy_text(arg)
+                except (ImportError,OSError,ValueError,RuntimeError):
                     update('Could not copy the task. Skydive was not opened.');return
             failure='Task copied · Could not open Skydive. Open it and paste with Ctrl+V.' if kind=='handoff' else error
             g['worker'](lambda:actions.launch(plan,allowed),launched,failure)
@@ -299,9 +318,8 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
         actions.volume(arg)
         finish('Volume '+arg)
     elif kind=='copy':
-        try:
-            root.clipboard_clear();root.clipboard_append(g['last_reply'])
-        except tk.TclError:
+        try:copy_text(g['last_reply'])
+        except (ImportError,OSError,ValueError,RuntimeError):
             update('Could not copy the reply. Check the clipboard and retry.');return
         finish('Copied the last English reply')
     elif kind=='find':

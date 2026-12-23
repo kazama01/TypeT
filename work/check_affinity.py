@@ -37,10 +37,11 @@ try:
     from unittest.mock import Mock,patch
     import local_vision
     import sys
-    # Stop while Windows has created a suspended child, before Popen returns
+    # Stop while Windows has created a suspended child, before launch returns
     # to the vision worker. Neither discovery nor inference should resume.
     vision_mode.set('RTX 5060')
     popen=local_vision.subprocess.Popen
+    spawn_probe=local_vision.spawn_probe
     real_probe=local_vision.probe_devices
     for discovery in (True,False):
         created=threading.Event()
@@ -48,14 +49,16 @@ try:
         children=[]
         def paused(command,**kwargs):
             assert ('--list-devices' in command)==discovery and kwargs['creationflags']&4
-            proc=popen([sys._base_executable,'-I','-S','-c','pass'],**kwargs)
+            launch=spawn_probe if discovery else popen
+            proc=launch([sys._base_executable,'-I','-S','-c','pass'],**kwargs)
             children.append(proc)
             created.set()
             release.wait(4)
             return proc
         probe=real_probe if discovery else Mock(return_value='Vulkan0: NVIDIA GeForce RTX 5060')
         with patch.object(Path,'is_file',return_value=True),patch.object(local_vision,'probe_devices',probe), \
-             patch.object(local_vision.subprocess,'Popen',paused),patch.object(local_vision.psutil.Process,'resume') as resume:
+             patch.object(local_vision,'spawn_probe',paused),patch.object(local_vision.subprocess,'Popen',paused), \
+             patch.object(local_vision.psutil.Process,'resume') as resume:
             toggle_live()
             try:
                 assert created.wait(3)

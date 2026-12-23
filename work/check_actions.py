@@ -125,6 +125,24 @@ actions.notepad_target=Mock(return_value=(1,2))
 root=app
 root.clipboard_clear=Mock()
 root.clipboard_append=Mock()
+import winrt.windows.applicationmodel.datatransfer as transfer
+publish_text=action_ui.copy_text
+copied=action_ui.copy_text=Mock()
+def refused_clipboard(failure):
+    # Exercise real WinRT text staging, with a synthetic clipboard owner.
+    old=Image.new('RGB',(4,4),'blue')
+    clipboard=Mock(content=old)
+    clipboard.set_content_with_options.return_value=False
+    if failure:clipboard.set_content_with_options.side_effect=OSError('busy')
+    def attempt(text):
+        with patch.object(transfer,'Clipboard',clipboard):
+            try:publish_text(text)
+            finally:
+                clipboard.set_content_with_options.assert_called_once()
+                clipboard.clear.assert_not_called()
+                clipboard.flush.assert_not_called()
+                assert clipboard.content is old
+    return patch.object(action_ui,'copy_text',attempt)
 sent=[]
 def reply(data,image=None,on_text=None):
     sent.append((data['text'],Image.open(image).size))
@@ -196,13 +214,13 @@ try:
     run('Take a screenshot');pump(.55);idle()
     assert len(list(base.rglob('*.png')))==1 and not sent and not field.get()
     run('Open Skydive');idle();actions.launch.assert_called_once_with('skydive',ANY)
-    run('Copy that to my clipboard');root.clipboard_append.assert_called_once_with('Sample reply')
-    for operation in ('clipboard_clear','clipboard_append'):
-        with patch.object(root,operation,side_effect=tk.TclError('busy')):
+    run('Copy that to my clipboard');copied.assert_called_once_with('Sample reply')
+    for failure in (False,True):
+        with refused_clipboard(failure):
             run('Copy that to my clipboard')
             assert 'Could not copy' in status['text'] and field.get()=='Copy that to my clipboard'
             assert not busy and all(str(w['state'])=='normal' for w in (field,send,mic,clear))
-    root.clipboard_append.reset_mock()
+    copied.reset_mock()
     run('Copy that to my clipboard')
     run('Turn down the volume');actions.volume.assert_called_once_with('down')
     run('Click that button');idle();assert actions.click.called
@@ -228,7 +246,7 @@ try:
         assert 'outcome unknown' in status['text']
         uncertain.assert_called_once()
     # Tk may handle the timer or the queued response first after a stall.
-    for timer_first in (False,True):
+    for timer_first in (False,True,'revoke'):
         clock=Mock()
         clock.monotonic.return_value=0
         fake_root=Mock()
@@ -249,7 +267,18 @@ try:
             assert delay==180
             perform(*args)
             _,watchdog,*timer_args=fake_root.after.call_args.args
+            grant,arg=result_queue.get(timeout=2)
+            if timer_first=='revoke':
+                initial=prefs
+                save_preferences(replace(initial,permissions={**initial.permissions,'click':'Blocked'}))
+                save_preferences(initial)
+            grant(arg)
             completed,arg=result_queue.get(timeout=2)
+            if timer_first=='revoke':
+                completed(arg)
+                sent_once.assert_not_called()
+                assert 'cancelled' in reports.call_args.args[0]
+                continue
             clock.monotonic.return_value=2
             if timer_first:watchdog(*timer_args)
             completed(arg)
@@ -537,16 +566,15 @@ time.sleep(30)"""
     for k in ('open','copy'):
         save_preferences(replace(prefs,permissions={**actions.defaults(),k:'Blocked'}))
         run('Ask Skydive to check the layout')
-        assert actions.launch.call_count==root.clipboard_append.call_count==1
+        assert actions.launch.call_count==copied.call_count==1
     save_preferences(replace(prefs,permissions=actions.defaults()))
     messagebox.askyesno.return_value=True
     run('Ask Skydive to check the layout');idle()
     actions.launch.assert_called_with('skydive',ANY)
-    root.clipboard_append.assert_called_with('check the layout')
+    copied.assert_called_with('check the layout')
     assert actions.launch.call_count==2 and len(sent)==1
     task='Ask Skydive to keep this task for retry'
-    root.clipboard_clear.reset_mock()
-    root.clipboard_append.reset_mock()
+    copied.reset_mock()
     def delayed_launch(name,allowed):
         assert threading.get_ident()!=threading.main_thread().ident
         started.set();gate.wait(3)
@@ -561,23 +589,25 @@ time.sleep(30)"""
             gate.set();idle()
             assert 'cancelled' in status['text']
             root.clipboard_clear.assert_not_called()
-            root.clipboard_append.assert_not_called()
+            copied.assert_not_called()
     save_preferences(replace(prefs,permissions=actions.defaults()))
     actions.launch.reset_mock()
-    for failure in ('clipboard_clear','clipboard_append'):
-        with patch.object(root,failure,side_effect=tk.TclError('busy')):
+    for failure in (False,True):
+        with refused_clipboard(failure):
             run(task);idle()
             assert 'Could not copy' in status['text'] and field.get()==task
             actions.launch.assert_not_called()
-    root.clipboard_append.reset_mock()
+    copied.reset_mock()
     run(task);idle()
-    root.clipboard_append.assert_called_once_with('keep this task for retry')
+    copied.assert_called_once_with('keep this task for retry')
     actions.launch.assert_called_once_with('skydive',ANY)
-    root.clipboard_append.reset_mock()
+    copied.reset_mock()
     actions.launch.side_effect=FileNotFoundError()
     run(task);idle()
     assert 'Task copied' in status['text'] and 'Could not open Skydive' in status['text']
-    root.clipboard_append.assert_called_once_with('keep this task for retry')
+    copied.assert_called_once_with('keep this task for retry')
+    root.clipboard_clear.assert_not_called()
+    root.clipboard_append.assert_not_called()
     assert field.get()==task and str(field['state'])=='normal'
     assert not actions.parse('Do not open Rider') and not actions.parse('What does take a screenshot mean?')
     print('PASS: all permissions, commands, local files, no command recursion')
