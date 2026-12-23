@@ -284,10 +284,16 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
         if authorized(g,epoch,required,ask):return True
         update('Command cancelled · Permissions changed')
         return False
-    if kind=='find' and not arg:
-        arg=(simpledialog.askstring('Type T · Local search','Part of the filename',parent=owner) or '').strip()
-        if not still_current():return
-        if not arg:update('Search cancelled.');return
+    if kind=='find':
+        if not arg:
+            arg=(simpledialog.askstring('Type T · Local search','Part of the filename',parent=owner) or '').strip()
+            if not still_current():return
+            if not arg:update('Search cancelled.');return
+        # Validate the final term before showing it or starting a worker.
+        try:_,arg=actions.operation(kind,arg)
+        except ValueError:
+            update(f"Invalid search term · Use up to {actions.LIMITS[kind]} printable characters.")
+            return
     if kind=='copy' and not g['last_reply']:
         update('There is no reply to copy in this chat.');return
     attached=g['shot'] if kind=='save' and save_preview else None

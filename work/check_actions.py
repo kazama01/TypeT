@@ -586,6 +586,27 @@ time.sleep(30)"""
         run('Add a note retry later');idle()
         assert 'Could not save note' in status['text'] and field.get()=='Add a note retry later'
         assert all(str(widget['state'])=='normal' for widget in (field,send,mic,clear))
+    # The filename dialog and inline shortcut must enforce identical limits
+    # before a confirmation or worker can receive the term.
+    for mode in ('Automatic','Ask first'):
+        change_mode('find',mode)
+        for term in ('x'*120,'x'*121,'foo\u200bbar'):
+            for inline in (True,False):
+                with patch.object(action_ui.simpledialog,'askstring',return_value=term) as ask_name, \
+                     patch.object(messagebox,'askyesno',return_value=True) as approval, \
+                     patch.object(actions,'search',return_value=([],False)) as search:
+                    run('/find '+term if inline else '/find');idle()
+                    assert ask_name.call_count==int(not inline)
+                    assert not busy and str(field['state'])=='normal'
+                    if term=='x'*120:
+                        assert approval.call_count==int(mode=='Ask first')
+                        search.assert_called_once_with(term,ANY,ANY)
+                        app.grab_current().destroy()
+                    else:
+                        approval.assert_not_called()
+                        search.assert_not_called()
+                        assert 'Invalid' in status['text']
+    prefs=original
     run('Find files named Notes');idle();assert app.grab_current();app.grab_current().destroy()
     dropdown=ms.ttk.Combobox(pet.chat,values=('One','Two'))
     dropdown.place(x=0,y=0)
