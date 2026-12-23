@@ -19,7 +19,7 @@ def approved(name,original,proposed,resolved,mode,**kwargs):
     return route_payload(name,original,proposed,resolved,mode,decision='proceed',**kwargs)
 
 web_payload=partial(approved,'web')
-for tool in (routing.COMMAND_TOOL,routing.SCREEN_TOOL,routing.SHORTCUT_TOOL,routing.TOPIC_TOOL):
+for tool in (routing.COMMAND_TOOL,routing.SCREEN_TOOL,routing.SHORTCUT_TOOL,routing.SEARCH_TOOL,routing.TOPIC_TOOL):
     schema=tool['parameters']
     assert tool['strict'] and not schema['additionalProperties']
     assert set(schema['required'])==set(schema['properties'])
@@ -85,12 +85,14 @@ for name in actions.ROUTES:
             for decision in DECISIONS:
                 result=route_payload(name,original,topic,topic,mode,decision=decision,manual_shortcut=True)
                 blocked=(decision in ('deny','hold','clarify') or (name=='web' and mode=='Blocked'))
-                assert result is (Decision.BLOCK if blocked else Decision.ASK),(topic,mode,decision)
+                auto=name=='web' and mode==web_lookup.MEMORY_WEB and decision=='proceed'
+                assert result is (Decision.BLOCK if blocked else Decision.ALLOW if auto else Decision.ASK),(topic,mode,decision)
         original='/'+name+' Unity'
         for manual in (True,False):
             for decision in DECISIONS:
                 choice=route_payload(name,original,'Unity','Unity',mode,decision=decision,manual_shortcut=manual)
                 can_skip=manual and decision=='proceed' and (name!='web' or mode in ('Keyword only','Automatic'))
+                if name=='web' and mode==web_lookup.MEMORY_WEB:can_skip=decision=='proceed'
                 assert (choice is Decision.ALLOW)==can_skip
         for target in actions.ROUTES:
             for proposed,resolved in [('Unity','Unity'),('different','Unity'),('Unity','different')]:
@@ -98,6 +100,15 @@ for name in actions.ROUTES:
                 if choice is Decision.ALLOW:assert target==name and proposed==resolved=='Unity'
         query='What is the latest web version?'
         inferred=proposal('web',query,query,intent='implied')
+        if mode==web_lookup.MEMORY_WEB:
+            topic='Core Ultra 7 265K latest price'
+            cmd=proposal('web',topic,query,intent='implied')
+            assert actions.interpret(cmd,query,web_mode=mode)==(('web',topic),Decision.ALLOW)
+            assert web_payload(query,topic,topic,mode) is Decision.ALLOW
+            reject(actions.interpret,dict(cmd,evidence='latest'),query,web_mode=mode)
+            reject(actions.interpret,dict(cmd,argument=''),query,web_mode=mode)
+            reject(actions.interpret,dict(cmd,action='astra'),query,web_mode=mode)
+            continue
         assert actions.interpret(inferred,query,web_mode=mode)[1] is (
             Decision.ASK if mode in ('Automatic','Ask first') else Decision.BLOCK)
         reject(actions.interpret,proposal('web','',query),query,web_mode=mode)

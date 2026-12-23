@@ -74,13 +74,20 @@ def interpret(args,original,*,web_mode='Keyword only'):
     name,arg=operation(args['action'],args['argument'])
     decision=action_policy.model_decision(args['decision'])
     if decision is action_policy.Decision.BLOCK:return (name,arg),decision
+    if name=='web' and web_mode==action_policy.MEMORY_WEB:
+        # The subject may come from either speaker or older matches. The
+        # instruction to act must still come from this exact turn.
+        if (evidence!=original or args['reference'] is not None or not arg
+                or arg.strip()!=arg or not arg.isprintable()):
+            raise ValueError('Invalid contextual search')
+        return (name,arg),decision
     if args['reference'] is not None:
         if name!='web':raise ValueError('Unexpected reference')
         validate_reference(arg,args['reference'])
     if name in ROUTES:
         if name=='web' and not arg:raise ValueError('Missing web topic')
         if arg!=arg.strip() or arg not in evidence:raise ValueError('Changed route topic')
-        if ((name=='web' and web_mode not in ('Keyword only','Automatic','Ask first')) or
+        if ((name=='web' and web_mode not in action_policy.WEB_MODES) or
                 (args['intent']=='implied' and (name!='web' or web_mode=='Keyword only'))):
             return (name,arg),action_policy.Decision.BLOCK
         return (name,arg),action_policy.Decision.ASK

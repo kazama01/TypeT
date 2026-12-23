@@ -38,6 +38,10 @@ try:
     w=preferences()
     next(c for c in widgets(w) if isinstance(c,ms.ttk.Notebook)).select(2)
     box=next(c for c in widgets(w) if isinstance(c,ms.ttk.Combobox) and c.get()=='Keyword only')
+    box.set(web_lookup.MEMORY_WEB);click(w,'Save')
+    assert ms.load().web_mode==prefs.web_mode==web_lookup.MEMORY_WEB
+    w=preferences()
+    box=next(c for c in widgets(w) if isinstance(c,ms.ttk.Combobox) and c.get()==web_lookup.MEMORY_WEB)
     box.set('Blocked');click(w,'Save')
     assert ms.load().web_mode=='Blocked'
     send_query('/web test')

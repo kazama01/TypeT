@@ -26,7 +26,19 @@ def handler(req):
         payload=json.loads(body['input'][0]['content'][0]['text'].splitlines()[-1])
         text=payload['current']
         calls.append((tools,payload))
-        if tools=={'interpret_request'}:
+        if text.startswith('Processor followup'):
+            assert 'standalone' in body['instructions']
+            assert 'Core Ultra 7 265K' in str(payload['older_matches'])
+            assert 'Rider' in str(payload['recent'])
+            decision=text.split()[-1]
+            query='Core Ultra 7 265K performance in Rider'
+            if tools=={'plan_search'}:
+                name,args='plan_search',dict(query=query,decision=decision)
+            else:
+                assert 'request_command' in tools
+                name,args='request_command',dict(action='web',argument=query,evidence=text,
+                    intent='implied',reference=None,decision=decision)
+        elif tools=={'interpret_request'}:
             assert set(payload)=={'destination','current'}
             decision=('hold' if text in ('wait for my approval before sending this','await my signal') else
                       'deny' if text.endswith('Do not search online.') else 'proceed')
@@ -506,4 +518,26 @@ for route in ('astra','web'):
         saved=memory.turns(memory.chat)
         assert saved[:-1]==before and saved[-1]['en']==last_reply
 print('PASS: background replies survive combobox grabs')
+
+# Automatically research a subject named only in an older assistant reply.
+stop();reset()
+save_preferences(replace(prefs,web_mode=web_lookup.MEMORY_WEB))
+with patch.dict(acknowledgments,{},clear=True),patch.object(messagebox,'askyesno',return_value=False) as ask, \
+     patch.object(web_lookup,'run',return_value=(parts,[],1)) as search:
+    for prefix in ('','/web '):
+        for decision in ('proceed','confirm','hold','deny','clarify'):
+            stop();reset()
+            memory.save(memory.chat,'Processor options',dict(ja='比較',en='Core Ultra 7 265K'))
+            for i in range(6):memory.save(memory.chat,'IDE '+str(i),dict(ja='開発',en='Rider'))
+            ask.reset_mock();search.reset_mock()
+            pet.entryvar.set(prefix+'Processor followup '+decision)
+            submit(auto_sent=not prefix);idle()
+            deadline=time.monotonic()+5
+            while astra_pending and time.monotonic()<deadline:pump(.05)
+            assert not astra_pending
+            assert ask.call_count==int(decision=='confirm'),(prefix,decision,status['text'])
+            if decision=='proceed':
+                search.assert_called_once_with(engine.cli,'Core Ultra 7 265K performance in Rider',routing.LUNA,allowed=ANY)
+            else:search.assert_not_called()
+print('PASS: memory searches use recalled and recent context, honor explicit review and cancellation')
 close()

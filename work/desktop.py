@@ -985,6 +985,16 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         grant=action_policy.RequestGrant(current,chat_available=chat_available)
         def interpret_shortcut():
             routing.check_permission(grant,sending=True)
+            if web and search_mode==action_policy.MEMORY_WEB:
+                context=store.context(text,ident) if store is not None else dict(history=history[-6:])
+                result=routing.plan_search(engine.cli,text,context,fast_mode,grant=grant)
+                decision=result['decision']
+                if action_policy.model_decision(decision) is action_policy.Decision.BLOCK:
+                    return action_policy.RoutePlan(route,text,text,decision)
+                query=result['query']
+                if not isinstance(query,str) or not query.strip() or not query.isprintable():return None
+                query=query.strip()
+                return action_policy.RoutePlan(route,query,query,decision)
             result=routing.classify_shortcut(engine.cli,route,text,fast_mode,grant=grant)
             decision=result['decision']
             if action_policy.model_decision(decision) is action_policy.Decision.BLOCK:

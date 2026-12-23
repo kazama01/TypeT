@@ -1,6 +1,6 @@
 import io,json,subprocess,os,sys,threading,base64,shutil,re,webbrowser,urllib.request
 import asyncio,inspect,time
-from action_policy import MESSAGE_LIMIT,ScreenGrant,RouteGrant
+from action_policy import MEMORY_WEB,MESSAGE_LIMIT,ScreenGrant,RouteGrant
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 root=Path(__file__).resolve().parent
@@ -334,7 +334,7 @@ def reply(data,image=None,on_text=None):
     prompt+=json.dumps(dict(local_screen=None if analysis else data.get("local_screen"),older_matches=data.get("recalled",[]),recent=data.get("history",[])[-6:],current=text,findings=analysis),ensure_ascii=False)
     commands=bool(data.get('commands') and image is None and not analysis)
     parts,route=routing.deliver(cli,prompt,image,data.get("fast",False),allow_screen=allow_screen,
-                                commands=commands,grant=permission)
+                                commands=commands,grant=permission,memory_web=data.get("web_mode")==MEMORY_WEB)
     routing.check_permission(permission)
     if commands and route=='Command requested':return {'command':parts}
     if allow_screen and route=='Screen requested':return {'request_screen':parts}

@@ -220,7 +220,17 @@ def dialog(g):
     bar=line(8)
     label(bar,'Web search · Codex')
     choice(bar,web_mode,web_lookup.MODES).config(width=12)
-    label(line(6),'Review chat and voice searches first. Automatic also suggests searches for current information.').config(wraplength=320,justify='left')
+    web_help=label(line(6),'')
+    web_help.config(wraplength=320,justify='left')
+    def explain_web(*_):
+        mode=web_mode.get()
+        web_help.config(text={
+            web_lookup.MEMORY_WEB:'Search without asking. Queries may share details from this chat and its memories with Codex Web and search providers.',
+            'Automatic':'Suggest searches for current information. Review the query before sending.',
+            'Ask first':'Review every web query, including /web shortcuts.',
+            'Blocked':'Disable web searches.',
+        }.get(mode,'Ask for a search or use /web. Review conversational searches before sending.'))
+    web_mode.trace_add('write',explain_web)
     def examples():
         from tkinter import messagebox
         messagebox.showinfo('Type T · Desktop commands',
@@ -234,7 +244,7 @@ def dialog(g):
             'Type T verifies the control before routing and again before clicking. Use Ask first for important work.'
             '\n\n“Ask Skydive to…” opens Skydive and copies your task. Paste it there to continue. Both Open apps and Write clipboard apply.'
             '\n\nReview the proposed Astra question before sending it with chat context and relevant memories. Only a manually submitted single term like /astra Unity can skip review.'
-            '\n\nLuna interprets /web and /astra questions before review. This can cost API tokens even if you decline. For /web follow-ups Luna may also receive your previous question. Codex runs the search. Only a manually typed term like /web Unity can skip review. Ask first always prompts.'
+            '\n\nLuna interprets /web and /astra questions before review. This can cost API tokens even if you decline. For /web follow-ups Luna may also receive your previous question. Codex runs the search. No privacy uses recent chat and relevant memories to build and send searches automatically. Other modes review multiword queries. Ask first always prompts.'
             '\n\nApps: '+', '.join(actions.APPS),parent=win)
     g['button'](line(),'Command examples',examples).pack(anchor='w')
     page=tk.Frame(tabs,bg=bg,padx=12,pady=12)

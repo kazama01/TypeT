@@ -10,6 +10,8 @@ import re
 from spoken_requests import DECISIONS
 
 MESSAGE_LIMIT=900
+MEMORY_WEB='No privacy'
+WEB_MODES=('Keyword only','Ask first','Automatic',MEMORY_WEB)
 ROUTES=('astra','web')
 
 class Decision(Enum):
@@ -60,11 +62,14 @@ def route_payload(name,original,proposed,resolved,mode,*,decision,manual_shortcu
     """Bind review to the destination and exact final text, including substitutions."""
     result=model_decision(decision)
     if result is Decision.BLOCK or name not in ROUTES:return Decision.BLOCK
-    if name=='web' and mode not in ('Keyword only','Automatic','Ask first'):return Decision.BLOCK
+    if name=='web' and mode not in WEB_MODES:return Decision.BLOCK
     if not resolved or len(resolved)>MESSAGE_LIMIT:return Decision.BLOCK
     if result is Decision.ASK or (name=='web' and mode=='Ask first'):return Decision.ASK
     instruction=Instruction.parse(original)
-    # Only a single literal shortcut entered manually can bypass the review.
+    if name=='web' and mode==MEMORY_WEB:
+        if instruction.shortcut not in (None,'web') or proposed!=resolved:return Decision.BLOCK
+        return Decision.ALLOW
+    # Other modes require review except for a literal manual shortcut.
     if (manual_shortcut and instruction.shortcut==name and instruction.content==proposed==resolved
             and re.fullmatch(r'[a-zA-Z0-9]+(?:\.[a-zA-Z0-9]+)*',resolved)
             and instruction.original==f'/{name} {resolved}'):

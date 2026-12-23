@@ -30,11 +30,11 @@ These local shortcuts still respect permissions. Voice transcription has its own
 
 ### Web and Astra
 
-For `/web question` or `/astra question`, Luna first interprets the current text without screenshots or saved messages. With an API key this check uses paid tokens even if you decline the next step. The usual Codex fallback applies. Ordinary conversation already includes this decision in the chat call.
+By default, for `/web question` or `/astra question`, Luna first interprets the current text without screenshots or saved messages. With an API key this check uses paid tokens even if you decline the next step. The usual Codex fallback applies. Ordinary conversation already includes this decision in the chat call.
 
 - `/web` uses Codex Web with Luna for the search. It clears a pending Astra request for the next question.
 - `/astra` on its own selects Astra for your next question. Type T asks you to review that question before sending it with recent chat and relevant memories to Astra via Codex. The chat model receives the findings for spoken delivery.
-- Conversational requests, automatically sent transcripts and multiword shortcuts always get a review before dispatch. Only an unchanged single term typed manually, such as `/astra Unity` or `/web Unity`, can skip review. If Luna recognizes an instruction to wait for a signal, the request stops. Submit a new request when ready.
+- Conversational requests, automatically sent transcripts and multiword shortcuts get a review before dispatch unless you opt into **No privacy** for web searches. Only an unchanged single term typed manually, such as `/astra Unity` or `/web Unity`, can skip review. If Luna recognizes an instruction to wait for a signal, the request stops. Submit a new request when ready.
 
 ### Screen access
 
@@ -54,16 +54,19 @@ Local Vision pauses capture during screen, Astra and web confirmation dialogs. A
 
 ## Web search privacy
 
-Type T shows the exact proposed search before sending a conversational request or an automatically submitted transcript to Codex Web. This applies even if transcription omitted a pause or the model recognized a direct search command. If the proposed query includes something private, decline and edit your draft. The initial chat request still includes the original message.
+By default, Type T shows the exact proposed search before sending a conversational request or an automatically submitted transcript to Codex Web. This applies even if transcription omitted a pause or the model recognized a direct search command. If the proposed query includes something private, decline and edit your draft. The initial chat request still includes the original message.
 
-Luna decides whether a question needs a previous subject. For a `/web` follow-up only, Type T may make a second paid interpretation call with the current text and the immediately preceding user message. In normal chat Luna already has recent context. Type T can insert one subject copied from that message, then shows the exact query for approval. If the reference cannot be resolved, include the name in your question.
+In the standard review modes, Luna decides whether a question needs a previous subject. For a `/web` follow-up only, Type T may make a second paid interpretation call with the current text and the immediately preceding user message. In normal chat Luna already has recent context. Type T can insert one subject copied from that message, then shows the exact query for approval. If the reference cannot be resolved, include the name in your question.
 
 After “Tell me about Rider”, “How much does it cost?” can become “How much does Rider cost?” A standalone query such as `/web Will it rain in Tokyo tomorrow?` needs no prior subject. For a typed shortcut, everything after `/web` goes to Luna and can appear in the proposed search, so leave out private notes. Titles such as `/web Before Sunrise` and quoted errors such as `/web Windows "no internet access" error` are search content.
 
 - **Keyword only** requires Luna to identify an explicit online search request, or you can use `/web`.
 - **Automatic** also suggests searches for time-sensitive questions.
 - **Ask first** prompts even for plain `/web` shortcuts.
+- **No privacy** is opt-in under **Settings → Permissions → Web search · Codex**. Luna can search automatically for typed or spoken questions and rewrite follow-ups using recent messages, replies, and relevant older matches from the active chat. This includes `/web` shortcuts. For example, after Type T recommends a CPU, “How much is it now?” can search for the CPU by name without a popup. Ask explicitly for confirmation if you want to review a particular query. Type T still skips denied or unclear requests.
 - **Blocked** disables web searches.
+
+With **No privacy**, the interpretation call can send chat context to Luna and use more API tokens. Codex Web receives the generated query, which can disclose details from your chat to search providers. The model may misunderstand a reference. This setting leaves Astra, microphone, desktop actions and screen sharing permissions unchanged.
 
 The API meter includes paid interpretation calls. The separate Codex Web counter includes completed searches even if the command later times out, gets cancelled or fails to return a usable answer. If Type T cannot access the usage database, the costs window shows “Usage unavailable” for web searches. You can still receive verified answers. While a web or screen reply waits for delivery, it stays out of saved history and future prompts. Changing the relevant permission before delivery cancels the pending reply.
 

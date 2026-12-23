@@ -1,6 +1,6 @@
 """Subscription-only web answers. The API client is deliberately absent here."""
 from child_env import codex_env
-from action_policy import MESSAGE_LIMIT,ongoing
+from action_policy import MESSAGE_LIMIT,ongoing,WEB_MODES,MEMORY_WEB
 from spoken_requests import validate_reference
 from guarded import run_cli
 import json,re,tempfile
@@ -8,7 +8,7 @@ import spending
 from pathlib import Path
 from urllib.parse import urlsplit
 
-MODES=('Keyword only','Ask first','Automatic','Blocked')
+MODES=(*WEB_MODES,'Blocked')
 
 def standalone(text,previous,reference):
     """Apply a single AI-selected edit, grounded in the immediately preceding user turn."""
