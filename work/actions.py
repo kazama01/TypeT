@@ -27,9 +27,14 @@ SCREEN_SKIPPED='Screen sharing skipped as requested · No screen data sent.'
 def screen_opt_out(message):
     """Check the user's original wording before any screen data leaves the PC."""
     words=re.sub(r"[\W_]+"," ",re.sub(r"['’]","",message.casefold())).strip()
-    if re.search(r'\b(?:local (?:\w+ ){0,3}only|only (?:\w+ ){0,3}local|locally|offline|on device|'
-                 r'(?:use|using) (?:the |my )?local (?:vision|ocr|model|processing)|keep (?:\w+ ){0,4}'
-                 r'(?:private|local|here|on (?:my|this|the) (?:pc|computer|device|machine)))\b',words):
+    # Hyphens and speech pauses normalize to spaces. A location restriction
+    # may precede or follow the device, independent of the requested action.
+    if re.search(r'\b(?:off ?line|locally|on device|(?:use|using) (?:the |my )?local '
+                 r'(?:vision|ocr|model|processing)|keep (?:\w+ ){0,4}(?:private|local|here))\b',words):
+        return True
+    location=re.search(r'\b(?:local|pc|computer|device|machine|laptop|desktop|workstation)\b',words)
+    if location and re.search(r'\b(?:only|solely|exclusively|strictly|just on|nowhere else|'
+                              r'keep|stays?|remains?)\b',words):
         return True
     if re.search(r'\b(?:dont|don t|not|never|avoid|without) (?:ever )?(?:look|see|read|access|record|view)\b',words):
         return True

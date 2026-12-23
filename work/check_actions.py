@@ -618,6 +618,13 @@ time.sleep(30)"""
                         'Read my screen and DON’T upload it, please!',
                         'Check my screen and keep this local-only.',
                         'Look at my screen and use local OCR only',
+                        'Look at my screen and describe it offline',
+                        'Look at my screen and describe it off-line',
+                        'Look at my screen and describe it off line',
+                        'Look at my screen and process it only on my computer',
+                        'Look at my screen and process it on this device only',
+                        'Read my screen and run OCR exclusively on my laptop',
+                        'Read the screen and make sure it stays on this PC',
                         'Analyze my screen and do it without sharing the image',
                         'Can you see my desktop? No cloud processing.',
                         'Do not look at my screen.'):
@@ -627,14 +634,18 @@ time.sleep(30)"""
         # A model-requested capture must obey the same restriction.
         action_ui.dispatch(globals(),('look','Read this window. Do not send anything.'))
         preview(fake)
-        run('Keep it on this device. No uploads.')
-        assert shot is fake and status['text']==actions.SCREEN_SKIPPED
+        for request in ('Keep it on this device. No uploads.', 'Describe it off‑line.',
+                        'Process this only on my machine.'):
+            run(request)
+            assert shot is fake and status['text']==actions.SCREEN_SKIPPED
         preview(None)
         capture.assert_not_called()
         prompt.assert_not_called()
         cloud.assert_not_called()
         assert not sent
     assert not actions.screen_opt_out('Look at my screen and explain why there is no signal')
+    assert not actions.screen_opt_out('Explain the error on my computer')
+    assert not actions.screen_opt_out('Read only the highlighted line')
     for key,command in [('look','Look at my screen'),('save','Take a screenshot')]:
         with patch.object(action_ui,'_grab_image') as grab:
             run(command)
