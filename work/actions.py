@@ -271,8 +271,8 @@ def _start_apps(command,allowed,env):
                 except subprocess.TimeoutExpired:continue
                 if not allowed():return None
                 if code:raise subprocess.CalledProcessError(code,command)
-                output.seek(0)
-                return output.read()
+                break
+            else:return None
         finally:
             try:
                 if job:stop_probe_job(job,proc)
@@ -280,6 +280,9 @@ def _start_apps(command,allowed,env):
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=1)
+        if not allowed():return None
+        output.seek(0)
+        return output.read()
 
 def discover_app(name,allowed=lambda:True):
     # Never substitute user text into PowerShell or execute a user-supplied path.

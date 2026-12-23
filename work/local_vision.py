@@ -150,6 +150,13 @@ def job_children(job,parent):
 def stop_probe_job(job,proc):
     # Wait for descendants too, including children of an already exited probe.
     try:
+        # Seal the job before enumerating it. A surviving writer must not
+        # be able to pass stdout to another process after the snapshot.
+        limits=ExtendedLimits()
+        limits.basic.flags=0x2000|0x8  # KILL_ON_JOB_CLOSE | ACTIVE_PROCESS
+        limits.basic.processes=0
+        if not kernel.SetInformationJobObject(job,9,ct.byref(limits),ct.sizeof(limits)):
+            raise ct.WinError(ct.get_last_error())
         children=job_children(job,proc)
         if not kernel.TerminateJobObject(job,1):raise ct.WinError(ct.get_last_error())
         until=time.monotonic()+4

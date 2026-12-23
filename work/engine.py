@@ -86,10 +86,9 @@ class CloudRequest:
         return [(af,kind,protocol,canon,tuple(addr)) for af,kind,protocol,canon,addr in rows]
 
     async def send(self,key,recording,keywords):
-        self.task=asyncio.current_task()
         # Only this recording uses this loop. Keep native DNS in a killable
         # helper so loop shutdown never has to wait for a stuck system lookup.
-        self.task.get_loop().getaddrinfo=self.resolve
+        asyncio.get_running_loop().getaddrinfo=self.resolve
         self.check()
         async with routing.transcription_client(key,self.check) as client:
             create=client.audio.transcriptions.create
@@ -99,8 +98,14 @@ class CloudRequest:
                 if 'keywords' in params:hints['keywords']=keywords
                 elif 'prompt' in params:hints['prompt']=', '.join(keywords)
                 else:raise TypeError('Transcription vocabulary unsupported')
-            self.check()
-            result=await create(model='gpt-transcribe',file=recording,timeout=TRANSCRIPTION_SECONDS,**hints)
+            # Cancel only the upload. The owning task must finish __aexit__
+            # before run() releases the single cloud session slot.
+            async def upload():
+                self.check()
+                return await create(model='gpt-transcribe',file=recording,timeout=TRANSCRIPTION_SECONDS,**hints)
+            self.task=asyncio.create_task(upload())
+            try:result=await self.task
+            finally:self.task=None
             # Delivery can still time out or be revoked during client cleanup.
             try:routing.spending.log_audio(result.usage.seconds)
             except Exception:routing.spending.changes.put(None)
@@ -113,7 +118,6 @@ class CloudRequest:
         except asyncio.CancelledError:self.error=CloudRevoked()
         except Exception as exc:self.error=exc
         finally:
-            self.task=None
             with _cloud_lock:_active_cloud=None
             self.done.set()
 

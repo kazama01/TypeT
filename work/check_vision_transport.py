@@ -263,13 +263,21 @@ print('PASS: probe cancellation and timeout reaped descendants')
 # A successful probe can exit while a helper still owns the output handle.
 # Signal that helper at rewind and check that it can no longer move the cursor.
 import tempfile
-with tempfile.TemporaryDirectory() as tmp:
+def check_late_writer(tmp,apps):
     ready=Path(tmp)/'ready'
     rewind=Path(tmp)/'rewind'
+    spawn_now=Path(tmp)/'spawn'
+    outcome=Path(tmp)/'outcome'
     child_code="""
 from pathlib import Path
-import sys,time,os
+import sys,time,os,subprocess
 Path(sys.argv[1]).write_text(str(os.getpid()))
+while not Path(sys.argv[3]).exists():time.sleep(.005)
+try:
+    subprocess.Popen([sys.executable,'-I','-S','-c','import time;time.sleep(10)'],stdout=sys.stdout)
+except OSError as exc:result=str(exc.winerror)
+else:result='spawned'
+Path(sys.argv[4]).write_text(result)
 while not Path(sys.argv[2]).exists():time.sleep(.005)
 print('late write',flush=True)
 """
@@ -283,7 +291,17 @@ while not ready.exists() or not ready.stat().st_size:time.sleep(.005)
 """
     def launch_probe(command,**kwargs):
         return spawn_real([sys._base_executable,'-I','-S','-c',successful_probe,
-                           child_code,str(ready),str(rewind)],**kwargs)
+                           child_code,str(ready),str(rewind),str(spawn_now),str(outcome)],**kwargs)
+    terminate=local_vision.kernel.TerminateJobObject
+    def race_termination(job,code):
+        # The original probe has exited. Its surviving writer tries to
+        # create another writer between the snapshot and job termination.
+        spawn_now.touch()
+        deadline=time.monotonic()+3
+        while not outcome.exists() or not outcome.stat().st_size:
+            assert time.monotonic()<deadline
+            time.sleep(.01)
+        return terminate(job,code)
     with tempfile.TemporaryFile() as output:
         real_seek=output.seek
         def checked_seek(*args):
@@ -293,8 +311,16 @@ while not ready.exists() or not ready.stat().st_size:time.sleep(.005)
             return result
         with patch.object(subprocess,'Popen',launch_probe),patch.object(tempfile,'TemporaryFile',return_value=output), \
              patch.object(output,'seek',checked_seek), \
+             patch.object(local_vision.kernel,'TerminateJobObject',race_termination), \
              patch.object(local_vision.kernel,'CloseHandle',wraps=local_vision.kernel.CloseHandle) as closed:
-            devices=probe_devices(threading.Event(),dict(env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW))
+            if apps:
+                import actions
+                devices=actions._start_apps(['synthetic'],lambda:True,child_env()).decode()
+            else:
+                devices=probe_devices(threading.Event(),dict(env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW))
+            assert outcome.read_text()=='1816'  # ERROR_NOT_ENOUGH_QUOTA
             assert devices.strip()=='Vulkan0: Intel' and rewind.exists()
             closed.assert_called_once()
-print('PASS: completed probe retired inherited writers before rewind and closed its job once')
+for apps in (False,True):
+    with tempfile.TemporaryDirectory() as tmp:check_late_writer(tmp,apps)
+print('PASS: GPU and app probes denied late children, retired writers before rewind and closed each job once')

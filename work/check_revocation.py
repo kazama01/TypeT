@@ -163,33 +163,51 @@ def test_voice_executor_deadline():
         assert field.get()=='local once'
         field.delete(0,'end')
 
-def test_voice_accounting():
-    import asyncio
+def test_voice_accounting(revoke):
+    import asyncio,io
     from contextlib import asynccontextmanager
     closing=threading.Event()
+    release=threading.Event()
+    closed=threading.Event()
+    uploads=[]
     async def create(**kwargs):
-        return SimpleNamespace(text='stale cloud result',usage=SimpleNamespace(seconds=3))
+        uploads.append(True)
+        return SimpleNamespace(text='cloud result',usage=SimpleNamespace(seconds=3))
     @asynccontextmanager
     async def client(key,check):
         yield SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=create)))
         closing.set()
-        await asyncio.sleep(4)
-    save_preferences(replace(prefs,cloud_voice=True,cloud_vocabulary=False,auto_send=False))
+        while not release.is_set():await asyncio.sleep(.01)
+        closed.set()
+    shared=replace(prefs,cloud_voice=True,cloud_vocabulary=False,auto_send=False)
+    save_preferences(shared)
     with patch.object(routing,'configured_key',return_value='test-only'), \
          patch.object(routing,'transcription_client',client), \
-         patch.object(routing.spending,'path',Path(scratch.name)/'voice-cost.db'), \
-         patch.object(engine,'TRANSCRIPTION_SECONDS',.55), \
+         patch.object(routing.spending,'path',Path(scratch.name)/f'voice-cost-{revoke}.db'), \
+         patch.object(engine,'TRANSCRIPTION_SECONDS',4 if revoke else .55), \
          patch.object(engine,'transcribe',return_value='local only') as local:
         field.delete(0,'end')
         record();record()
-        assert closing.wait(1)
-        request=engine._active_cloud
-        idle()
-        assert request.done.wait(1) and field.get()=='local only'
-        local.assert_called_once()
+        try:
+            assert closing.wait(1)
+            request=engine._active_cloud
+            if revoke:
+                save_preferences(replace(shared,cloud_voice=False))
+                save_preferences(shared)
+            idle()
+            assert field.get()=='local only' and request.cancelled.is_set()
+            local.assert_called_once()
+            assert not request.done.wait(.1) and engine._active_cloud is request
+            assert engine.recognize(io.BytesIO(b'test'),shared)[0]=='local only'
+            assert len(uploads)==1 and not closed.is_set()
+        finally:release.set()
+        assert request.done.wait(1) and closed.is_set() and engine._active_cloud is None
         routing.spending._audio_writes.submit(lambda:None).result(2)
         count,_,_,last=routing.spending.summary()
         assert count==1 and last[1:3]==('gpt-transcribe',3000)
+        assert engine.recognize(io.BytesIO(b'test'),shared)==('cloud result','GPT-Transcribe')
+        routing.spending._audio_writes.submit(lambda:None).result(2)
+        assert len(uploads)==2 and routing.spending.summary()[0]==2
         field.delete(0,'end')
 
 def test_slow_ledger():
@@ -335,7 +353,8 @@ try:
     test_voice_transport()
     test_voice_cancel_in_transport()
     test_voice_executor_deadline()
-    test_voice_accounting()
+    test_voice_accounting(False)
+    test_voice_accounting(True)
     test_slow_ledger()
     test_voice_deadline()
     test_images()
