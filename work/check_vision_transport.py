@@ -42,6 +42,36 @@ def refused(fn,listener):
         assert peer.recv(1)==b'', 'Sent data before verifying socket ownership'
 
 
+# Abrupt exit skips all Python cleanup. A synthetic loopback server must still
+# disappear when Windows closes its parent's last job handle.
+parent_code="""
+import os,sys,subprocess
+from local_vision import guard_server
+from child_env import child_env
+p=subprocess.Popen([sys._base_executable,'-c',sys.argv[1]],env=child_env(),
+                   stdout=subprocess.PIPE,creationflags=subprocess.CREATE_NO_WINDOW|4)
+try:
+    job=guard_server(p)
+    print(p.pid,int(p.stdout.readline()),flush=True)
+    sys.stdin.readline()
+    os._exit(0)
+finally:p.kill()
+"""
+with subprocess.Popen([sys.executable,'-c',parent_code,SERVER],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                      env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW) as parent:
+    pid,port=map(int,parent.stdout.readline().split())
+    child=psutil.Process(pid)
+    try:
+        with socket.create_connection(('127.0.0.1',port),timeout=2):pass
+        parent.communicate(b'\n',timeout=6)
+        child.wait(timeout=4)
+        with socket.socket() as check:
+            check.settimeout(.5)
+            assert check.connect_ex(('127.0.0.1',port))!=0
+    finally:
+        if child.is_running():child.kill()
+print('PASS: abrupt parent exit closed the synthetic server and listener')
+
 viewer=Viewer(threading.Event())
 # The Windows venv launcher delegates to a different PID. Launch Python directly.
 proc=subprocess.Popen([sys._base_executable,'-c',SERVER],stdout=subprocess.PIPE,env=child_env(),
@@ -64,6 +94,7 @@ try:
         viewer.port=actual
         return proc
     with patch.object(Path,'is_file',return_value=True), \
+         patch('local_vision.guard_server',return_value=None), \
          patch('local_vision.probe_devices',return_value='Vulkan0: NVIDIA GeForce RTX 5060'), \
          patch.object(subprocess,'Popen',side_effect=existing_child), \
          patch.object(psutil,'net_connections',side_effect=snapshot), \
@@ -77,13 +108,21 @@ try:
          patch.object(http.client.HTTPConnection,'request',send):
         assert viewer.describe(image)=='synthetic'
         assert requests==[2]
+    # The interrupt monitor also waits on this event. Cancel only the caller
+    # retrying the ownership check, without racing the monitor's real wait.
+    wait=viewer.stop.wait
+    retries=[]
+    def cancel_retry(timeout):
+        if threading.current_thread() is not threading.main_thread():return wait(timeout)
+        retries.append(timeout)
+        return True
     with patch.object(psutil,'net_connections',return_value=[]), \
          patch.object(http.client.HTTPConnection,'request') as sent, \
-         patch.object(viewer.stop,'wait',return_value=True) as cancel:
+         patch.object(viewer.stop,'wait',cancel_retry):
         try:viewer.describe(image)
         except RuntimeError as exc:assert 'Cannot verify' in str(exc)
         else:raise AssertionError('Missing TCP ownership should cancel')
-        cancel.assert_called_once()
+        assert len(retries)==1
         sent.assert_not_called()
     # Simulate a new listener after a successful health check.
     with socket.socket() as listener:
@@ -100,6 +139,7 @@ try:
             listener.settimeout(2)
             return proc
         with patch.object(Path,'is_file',return_value=True), \
+             patch('local_vision.guard_server',return_value=None), \
              patch('local_vision.probe_devices',return_value='Vulkan0: NVIDIA GeForce RTX 5060'), \
              patch.object(subprocess,'Popen',side_effect=start_child):
             refused(viewer.start,listener)

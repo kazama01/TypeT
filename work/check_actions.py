@@ -51,6 +51,8 @@ def verify_click_guards():
         user.GetAsyncKeyState.side_effect=None
         control.side_effect=None
         invoke.Invoke.assert_not_called()
+        assert actions.click(point,target,begin=lambda:False) is False
+        invoke.Invoke.assert_not_called()
         assert actions.click(point,target) is True
         invoke.Invoke.assert_called_once()
         invoke.Invoke.reset_mock()
@@ -155,18 +157,20 @@ try:
         assert busy and ticked
         idle()
         assert 'Could not open' in status['text'] and field.get()=='keep this draft'
-    for action,arg in [('open','Notepad'),('save',''),('click',''),('volume','down'),('copy','')]:
+    for action,arg in [('open','Notepad'),('save',''),('click',''),('volume','down'),('copy',''),('note','test')]:
         request=dict(action=action,argument=arg)
-        for original in ('Do not open Notepad.', 'What does this window say?'):
-            operation,confirm=actions.interpret(request,original)
-            assert confirm
+        for original in ('Do not open Notepad.', 'What does this window say?', 'Hello','Open Rider','Add a note unrelated'):
+            try:actions.interpret(request,original)
+            except ValueError:pass
+            else:raise AssertionError('Unrelated command accepted')
     assert not actions.interpret(dict(action='open',argument='Notepad'),'Open Notepad')[1]
-    assert actions.interpret(dict(action='open',argument='Notepad'),'Open Rider')[1]
+    assert actions.interpret(dict(action='note',argument='test'),'Add a note test')==(('note','test'),False)
+    assert actions.interpret(dict(action='note',argument='test'),'Jot this down for me: test.')==(('note','test'),True)
     with patch.object(engine,'reply',return_value=dict(command=dict(action='open',argument='Notepad'))):
         for question in ('Do not open Notepad.', 'What does this window say?'):
             messagebox.askyesno.reset_mock()
             run(question);idle()
-            messagebox.askyesno.assert_called_once()
+            messagebox.askyesno.assert_not_called()
             assert not actions.launch.called
     run('Take a screenshot');pump(.55);idle()
     assert len(list(base.rglob('*.png')))==1 and not sent and not field.get()
@@ -193,7 +197,7 @@ try:
         if busy:app.after(20,heartbeat)
     target=actions.window_info.return_value
     with patch.object(actions,'window_info',lambda p:slow(target)), \
-         patch.object(actions,'click',lambda p,t,confirmed:slow(False)):
+         patch.object(actions,'click',lambda p,t,confirmed,begin:slow(False)):
         app.after(10,heartbeat)
         run('Click that button');idle()
         assert 1 in beats and 2 in beats and threading.get_ident() not in workers
@@ -202,6 +206,25 @@ try:
         run('Click that button');idle()
         assert 'outcome unknown' in status['text']
         uncertain.assert_called_once()
+    for phase in ('inspect','verify','invoke'):
+        gate=threading.Event()
+        started=threading.Event()
+        attempts=[]
+        def inspect(p):
+            if phase=='inspect':started.set();gate.wait(3)
+            return target
+        def activate(p,t,confirmed,begin):
+            if phase=='verify':started.set();gate.wait(3)
+            if not begin():return False
+            attempts.append(True)
+            started.set();gate.wait(3)
+            return True
+        with patch.object(action_ui,'CLICK_SECONDS',.3),patch.object(actions,'window_info',inspect),patch.object(actions,'click',activate):
+            run('Click that button');idle()
+            assert started.is_set() and field['state']=='normal'
+            assert ('outcome unknown' if phase=='invoke' else 'cancelled') in status['text']
+            update('New status');gate.set();pump(.4)
+            assert status['text']=='New status' and len(attempts)==int(phase=='invoke')
     run('Add a note hello');idle();assert (base/'Documents'/'Type T'/'Notes.txt').read_text().strip()=='hello'
     with patch.object(actions,'append_note',side_effect=PermissionError()):
         run('Add a note retry later');idle()

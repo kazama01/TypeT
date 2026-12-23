@@ -1,5 +1,7 @@
 """GPU-only local screen descriptions. The server lives only during Live Screen."""
 from child_env import child_env
+import ctypes as ct
+from ctypes import wintypes as wt
 import base64,http.client,io,json,re,secrets,socket,subprocess,tempfile,threading,time
 import psutil
 from pathlib import Path
@@ -91,11 +93,45 @@ def probe_devices(stop,options):
 class OwnershipPending(RuntimeError):
     """The server-side socket is not visible in the Windows TCP table yet."""
 
+class JobLimits(ct.Structure):
+    _fields_=[('process_time',ct.c_longlong),('job_time',ct.c_longlong),('flags',wt.DWORD),
+              ('min_working_set',ct.c_size_t),('max_working_set',ct.c_size_t),('processes',wt.DWORD),
+              ('affinity',ct.c_size_t),('priority',wt.DWORD),('scheduling',wt.DWORD)]
+
+class ExtendedLimits(ct.Structure):
+    _fields_=[('basic',JobLimits),('io',ct.c_ulonglong*6),('memory',ct.c_size_t*4)]
+
+kernel=ct.WinDLL('kernel32',use_last_error=True)
+kernel.CreateJobObjectW.argtypes=[ct.c_void_p,wt.LPCWSTR]
+kernel.CreateJobObjectW.restype=wt.HANDLE
+kernel.SetInformationJobObject.argtypes=[wt.HANDLE,ct.c_int,ct.c_void_p,wt.DWORD]
+kernel.AssignProcessToJobObject.argtypes=[wt.HANDLE,wt.HANDLE]
+kernel.CloseHandle.argtypes=[wt.HANDLE]
+
+def guard_server(proc):
+    # Only the desktop holds the (non-inheritable) job handle. Do not let
+    # the server run or bind a socket until kill-on-close is in effect.
+    job=kernel.CreateJobObjectW(None,None)
+    if not job:raise ct.WinError(ct.get_last_error())
+    try:
+        limits=ExtendedLimits()
+        limits.basic.flags=0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel.SetInformationJobObject(job,9,ct.byref(limits),ct.sizeof(limits)):
+            raise ct.WinError(ct.get_last_error())
+        if not kernel.AssignProcessToJobObject(job,int(proc._handle)):
+            raise ct.WinError(ct.get_last_error())
+        psutil.Process(proc.pid).resume()
+        return job
+    except BaseException:
+        kernel.CloseHandle(job)
+        raise
+
 class Viewer:
     def __init__(self,stop,intel=False):
         self.intel=intel
         self.stop=stop
         self.proc=None
+        self.job=None
         self.key=secrets.token_hex(20)
     def call(self,path,data=None,timeout=2,*,verify_by=None):
         proc=self.proc
@@ -146,10 +182,15 @@ class Viewer:
             sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
         self.port=port
         if self.stop.is_set():return
+        options['creationflags']|=0x4  # CREATE_SUSPENDED
         self.proc=subprocess.Popen([str(EXE),'-m',MODEL.name,'--mmproj',PROJ.name,'--device',device,
             '--mmproj-device',device,'-ngl','all','--parallel','1','-c','1664',*tuning,'-t','4','-tb','6',
             '--host','127.0.0.1','--port',str(port),'--api-key',self.key,'--no-webui','--no-warmup',
             '--cache-ram','0','--image-max-tokens','160' if self.intel else '1280'],stdout=log,stderr=log,**options)
+        try:self.job=guard_server(self.proc)
+        except BaseException:
+            self.close()
+            raise
         # Closing the server breaks a pending HTTP read even during inference.
         def interrupt(proc):
             while proc.poll() is None:
@@ -184,9 +225,14 @@ class Viewer:
         text=re.sub(r'(?i)\b[\w.+-]+@[\w.-]+|\b[a-z0-9_./+=-]{28,}|\b\d{6,}\b','[hidden]',text)
         return text[:500]
     def close(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-            try:self.proc.wait(timeout=4)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
+        try:
+            if self.proc and self.proc.poll() is None:
+                self.proc.terminate()
+                try:self.proc.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait()
+        finally:
+            if self.job:
+                kernel.CloseHandle(self.job)
+                self.job=None

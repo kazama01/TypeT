@@ -71,8 +71,12 @@ with TemporaryDirectory() as tmp:
     store.save(b,'unrelated jigsaw',answer)
     store.new()
     a=store.chat
+    subtitles=dict(ja='日本語の返事',en='Distinctive subtitle jigsaw')
+    store.save(a,'subtitle example',subtitles)
+    assert store.context('distinctive')['history'][-1]==dict(user='subtitle example',reply=subtitles['ja'],en=subtitles['en'])
     store.save(a,'correct jigsaw',answer)
     for i in range(7):store.save(a,f'current {i}',answer)
+    assert store.context('distinctive')['recalled']==[dict(user='subtitle example',reply=subtitles['ja'],en=subtitles['en'])]
     turns=store.turns
     def switch(ident,limit):
         result=turns(ident,limit)
@@ -81,7 +85,7 @@ with TemporaryDirectory() as tmp:
     with patch.object(store,'turns',switch):
         context=store.context('jigsaw')
     assert all(row['user'].startswith('current ') for row in context['history'])
-    assert [row['user'] for row in context['recalled']]==['correct jigsaw']
+    assert sorted(row['user'] for row in context['recalled'])==['correct jigsaw','subtitle example']
     store.save(a,'delayed',answer)
     assert store.chat==Memory(store.path).chat==b and store.turns(a)[-1]['user']=='delayed'
     store.new()

@@ -57,6 +57,27 @@ def parse(message):
         return action,arg
     return None
 
+def paraphrase(name,value,original):
+    """Require the action and its payload to come from the current request."""
+    payload=re.escape(value)
+    if name=='open':
+        payload='(?:'+'|'.join(re.escape(k) for k in [value,*[k for k,v in ALIASES.items() if v==value]])+')'
+    patterns={
+        'open':r'(?:i (?:want|need) to (?:work on|edit|write) [\w ]{1,48},\s*)?(?:bring up|start up|open up|pull up|launch|open) '+payload,
+        'save':r'(?:grab(?:bing)?|take|save|capture|remember) (?:a |an )?(?:picture of my (?:desktop|screen)|screen ?shot|this (?:moment|screen) as a (?:picture|screenshot))',
+        'copy':r'(?:put|copy) (?:your |the )?(?:previous |last )?(?:answer|reply|response) (?:on|to|in) (?:my |the )?clipboard',
+        'click':r'(?:press|activate|click) (?:what i.m pointing at|(?:the )?(?:button|control) (?:under (?:my |the )?(?:pointer|cursor)|my cursor is hovering over))',
+        'volume':(r'(?:(?:the )?(?:sound|volume) is too loud[.,] (?:could you )?(?:lower|decrease) it|(?:lower|decrease) (?:the )?volume)(?: a bit)?'
+                  if value=='down' else r'(?:raise|increase) (?:the )?volume(?: a bit)?'),
+        'find':r'(?:(?:locate|look for|find) (?:a file (?:called|named) )?'+payload+
+               r'|(?:somewhere on this pc )?there is a file called '+payload+r'\. locate it)',
+        'note':r'(?:jot (?:this |it )?down|make a note|write this down)(?: for me)?[:,]?\s+'+payload,
+        'type':r'(?:put|enter|write) (?:the words )?'+payload+r' (?:in|into) notepad',
+        'handoff':r'(?:pass|send) (?:this )?(?:over )?to sky ?dive:\s*'+payload,
+    }
+    return re.fullmatch(r'(?:(?:can|could|would) you (?:mind )?)?(?:please )?'+patterns[name]+
+                        r'(?: for me(?: to keep)?)?(?: please)?[?.!]*',original.strip(),re.I)
+
 def interpret(args,original):
     """Accept known operations with data arguments, never a command line."""
     name=args.get('action')
@@ -65,7 +86,11 @@ def interpret(args,original):
     arg=arg.strip()
     def checked(value):
         operation=(name,value)
-        return operation,parse(original)!=operation
+        requested=parse(original)
+        if requested==operation:return operation,False
+        if requested or not paraphrase(name,value,original):
+            raise ValueError('Command does not match the current request')
+        return operation,True
     if name in ('save','copy','click'):return checked('')
     if name=='open':
         key=ALIASES.get(arg.casefold(),arg.casefold())
@@ -142,8 +167,9 @@ def trusted_app(name,app):
     if name=='rider':
         # JetBrains registers its versioned executable under FOLDERID_ProgramFilesX64.
         title=app['Name']
-        return app['AppID']==rf'{{6D809377-6AF0-444B-8957-A3773F02200E}}\JetBrains\{title}\bin\rider64.exe'
-    return app['AppID'] in APP_IDS[name]
+        return (re.fullmatch(APPS[name],title,re.I) and
+                app.get('AppID')==rf'{{6D809377-6AF0-444B-8957-A3773F02200E}}\JetBrains\{title}\bin\rider64.exe')
+    return app.get('AppID') in APP_IDS[name]
 
 def launch(name):
     # Never substitute user text into PowerShell or execute a user-supplied path.
@@ -153,8 +179,8 @@ def launch(name):
         creationflags=subprocess.CREATE_NO_WINDOW,timeout=12,env=child_env())
     apps=json.loads(result.decode('utf-8-sig') or '[]')
     if isinstance(apps,dict):apps=[apps]
-    matches=[a for a in apps if re.fullmatch(APPS[name],a['Name'],re.I)]
-    if len(matches)!=1 or not trusted_app(name,matches[0]):raise FileNotFoundError()
+    matches=[a for a in apps if trusted_app(name,a)]
+    if len(matches)!=1:raise FileNotFoundError()
     app=matches[0]
     subprocess.Popen([str(system/'explorer.exe'),'shell:AppsFolder\\'+app['AppID']],env=child_env())
     return app['Name']
@@ -220,7 +246,7 @@ def click_input_clear():
     # All mouse buttons, Shift, Ctrl, Alt and both Windows keys.
     return not any(user.GetAsyncKeyState(k)&0x8000 for k in (1,2,4,5,6,16,17,18,91,92))
 
-def click(point,target,confirmed=False):
+def click(point,target,confirmed=False,begin=None):
     # Invoke the element we actually verified. Never inject global mouse input.
     if not target or not click_input_clear() or window_info(point)!=target:return False
     control=control_at(point)
@@ -228,6 +254,7 @@ def click(point,target,confirmed=False):
     if native_window(point)!=target[:4] or not click_input_clear():return False
     # The confirmation dialog itself can move the pointer off the approved control.
     if not confirmed and not cursor_at(point):return False
+    if begin is not None and not begin():return False
     try:control[1].Invoke()
     except Exception:return None  # The provider may have acted before disconnecting.
     return True

@@ -24,14 +24,15 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
     with patch.object(subprocess,'Popen') as launch, patch.object(subprocess,'check_output') as probe:
         fake=b'{"Name":"Notepad","AppID":"test"}'
         real=b'{"Name":"Notepad","AppID":"Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"}'
-        for entries in (fake,b'['+fake+b','+real+b']',b'['+real+b','+fake+b']'):
+        for entries in (fake,b'['+real+b','+real+b']'):
             probe.return_value=entries
             try:actions.launch('notepad')
             except FileNotFoundError:pass
             else:raise AssertionError('Untrusted or ambiguous app accepted')
             launch.assert_not_called()
-        probe.return_value=real
+        probe.return_value=b'['+fake+b','+real+b']'
         actions.launch('notepad')
+        assert launch.call_args.args[0][-1].endswith('Microsoft.WindowsNotepad_8wekyb3d8bbwe!App')
         try:actions.launch('skydive')
         except FileNotFoundError:pass
         else:raise AssertionError('Unregistered app accepted')
@@ -40,6 +41,14 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
         actions.launch('skydive')
         check_env(probe.call_args)
         assert launch.call_count==2
+        probe.return_value=b'{"Name":"Calculadora","AppID":"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"}'
+        assert actions.launch('calculator')=='Calculadora'
+        assert launch.call_args.args[0][-1].endswith('Microsoft.WindowsCalculator_8wekyb3d8bbwe!App')
+        probe.return_value=b'{"Name":"Calculator","AppID":"untrusted"}'
+        try:actions.launch('calculator')
+        except FileNotFoundError:pass
+        else:raise AssertionError('Untrusted app accepted')
+        assert launch.call_count==3
         for call in launch.call_args_list:check_env(call)
         for intel in (True,False):
             viewer=local_vision.Viewer(threading.Event(),intel=intel)
@@ -56,8 +65,9 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
                 kw['stdout'].write(next(outputs))
                 return proc
             launch.side_effect=spawn
-            with patch.object(Path,'is_file',return_value=True):
+            with patch.object(Path,'is_file',return_value=True),patch.object(local_vision,'guard_server',return_value=None):
                 viewer.start()
+            assert launch.call_args.kwargs['creationflags']&4
             for call in launch.call_args_list:check_env(call)
             env=check_env(launch.call_args)
             args=launch.call_args.args[0]

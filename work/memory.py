@@ -98,8 +98,8 @@ class Memory:
             if words:
                 query=' OR '.join('"'+w+'"' for w in words)
                 with self.connection() as db:
-                    older=db.execute("""SELECT t.user,t.ja FROM terms JOIN turns t ON t.id=terms.rowid
+                    older=db.execute("""SELECT t.user,t.ja,t.en FROM terms JOIN turns t ON t.id=terms.rowid
                         WHERE terms MATCH ? AND t.chat=? AND t.id<? ORDER BY rank,t.id DESC LIMIT 3""",
                         (query,ident,recent[0]['id'])).fetchall()[::-1]
-        return dict(history=[dict(user=r['user'],reply=r['ja']) for r in recent],
-                    recalled=[dict(user=r['user'][:500],reply=r['ja']) for r in older])
+        return dict(history=[dict(user=r['user'],reply=r['ja'],en=r['en']) for r in recent],
+                    recalled=[dict(user=r['user'][:500],reply=r['ja'],en=r['en']) for r in older])

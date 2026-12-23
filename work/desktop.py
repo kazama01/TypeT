@@ -689,7 +689,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
     data['allow_screen']=(not background_turn and image is None and len(text)<=900
                           and prefs.permissions.get('look') in ('Automatic','Ask first'))
     if idle_context and not web and time.monotonic()-idle_context[0]<300:
-        data['history']=[*data.get('history',[]),dict(reply=idle_context[1])]
+        data['history']=[*data.get('history',[]),dict(reply=idle_context[1],en=idle_context[2])]
     idle_context=None
     save_failed=threading.Event()
     heard.config(text='You  ·  '+text[:65]+('…' if len(text)>65 else ''))
@@ -746,7 +746,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         phrase_captions=a.get('captions',[])
         speech_track=a.get('speech_track')
         if not memory:
-            history.append(dict(user=data['text'],reply=a['ja']));del history[:-6]
+            history.append(dict(user=data['text'],reply=a['ja'],en=a['en']));del history[:-6]
         voice_label.config(text='Auto voice  ·  '+('Mixed' if len(phrase_captions)>1 else a.get('delivery','calm').capitalize()))
         audio=a['audio']
         if on_screen_success:on_screen_success()
@@ -963,7 +963,7 @@ def idle_due():
         if not answer and 'idle' in acknowledgments:answer=acknowledgments['idle'].next()
         if not answer:return
         idle_recent.append(answer['en']);del idle_recent[:-5]
-        idle_context=(time.monotonic(),answer['ja'])
+        idle_context=(time.monotonic(),answer['ja'],answer['en'])
         play(answer)
     if prefs.idle_mode=='Local only':
         deliver_idle(None);return

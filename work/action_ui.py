@@ -1,5 +1,5 @@
 """Local command interface shared by pet, full window and microphone."""
-import time
+import time,threading
 import tkinter as tk
 import comtypes
 from tkinter import messagebox,simpledialog
@@ -8,6 +8,7 @@ import actions
 from local_vision import capture_size
 
 CAPTURE_SECONDS=8
+CLICK_SECONDS=5
 
 def capture_hidden(g,windows,scale,ready,delay=250):
     """Hide and restore windows on Tk. Only the worker touches screenshot pixels."""
@@ -57,6 +58,36 @@ def _dispatch_click(g,ask,finish):
     update=g['update']
     def valid():
         return g['chat_epoch']==epoch and g['prefs'].permissions.get('click') in ('Ask first','Automatic')
+    def bounded(operation,done):
+        # A UI Automation provider may block indefinitely. Never wait for it
+        # on Tk, or allow a late lookup to authorize a fresh invocation.
+        lock=threading.Lock()
+        deadline=time.monotonic()+CLICK_SECONDS
+        pending=True
+        invoking=False
+        def begin():
+            nonlocal invoking
+            with lock:
+                if not pending or time.monotonic()>=deadline or not valid():return False
+                invoking=True
+                return True
+        def settle(result,expired=False):
+            nonlocal pending
+            with lock:
+                if not pending:return
+                pending=False
+            root.after_cancel(timer)
+            if expired or time.monotonic()>=deadline:
+                if invoking:complete(None)
+                else:update('Control timed out · Click cancelled')
+            else:done(result)
+        def task():
+            try:result=operation(begin)
+            except Exception:result=None if invoking else False
+            g['events'].put((settle,result))
+        timer=root.after(round(CLICK_SECONDS*1000),settle,None,True)
+        try:threading.Thread(target=task,daemon=True).start()
+        except RuntimeError:settle(False)
     def complete(sent):
         if sent is None:update('Click outcome unknown · Check the target before retrying.')
         elif sent:finish('Click sent')
@@ -64,7 +95,7 @@ def _dispatch_click(g,ask,finish):
     def perform(target,confirmed):
         if not valid():
             update('Click cancelled');return
-        g['worker'](lambda:_uia_call(actions.click,point,target,confirmed),complete,'Could not click the target.')
+        bounded(lambda begin:_uia_call(actions.click,point,target,confirmed,begin),complete)
     def inspected(target):
         if not target or not valid():
             update('Could not verify the control under the pointer. Click cancelled.');return
@@ -78,7 +109,7 @@ def _dispatch_click(g,ask,finish):
                     'Type T · Click at pointer',prompt,parent=owner,default='no'):
                 update('Click cancelled');return
         root.after(180,perform,target,confirm)
-    g['worker'](lambda:_uia_call(actions.window_info,point),inspected,'Could not inspect the target.')
+    bounded(lambda begin:_uia_call(actions.window_info,point),inspected)
 
 def dispatch(g,command,*,confirm=False,preserve_draft=False):
     kind,arg=command

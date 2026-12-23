@@ -166,6 +166,8 @@ try:
     assert len(list(base.rglob('*.png')))==3
     prefs=replace(prefs,permissions={**prefs.permissions,'save':'Blocked'})
     pet.entryvar.set('Save it for me');pet.send_text();idle()
+    assert 'Unsupported command' in status['text'] and len(list(base.rglob('*.png')))==3
+    pet.entryvar.set('Remember this moment as a picture');pet.send_text();idle()
     assert 'blocked' in status['text'] and len(list(base.rglob('*.png')))==3
     print('PASS: preview with vision, menu, save, permissions and model routing')
 finally:close()
