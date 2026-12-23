@@ -60,8 +60,8 @@ try:
         assert actions.save_image(Image.new('RGB',(8,8)),allowed) is None
         create.assert_not_called()
     assert not list(directory.iterdir())
-    # Pause just before the final commit. Even restoring the old permission
-    # cannot resurrect a save whose permission generation has expired.
+    # Pause before each kind of commit. Restoring the old permission must
+    # not resurrect a request whose permission generation has expired.
     original=prefs
     waiting=threading.Event()
     resume=threading.Event()
@@ -77,21 +77,26 @@ try:
         allowed=lambda:action_ui.authorized(globals(),epoch,(kind,),True)
         if kind=='note':results.append(actions.append_note('private',allowed))
         else:results.append(actions.save_image(Image.new('RGB',(8,8)),allowed))
-    for kind in ('save','note'):
-        commit=actions.output_commits[kind]
-        with patch.dict(actions.output_commits,{kind:Gate()}):
-            waiting.clear();resume.clear()
-            epoch=action_ui.generation(globals(),(kind,))
-            thread=threading.Thread(target=publish)
-            thread.start()
-            assert waiting.wait(3)
-            if kind=='save':assert not list(directory.iterdir())
-            save_preferences(replace(original,permissions={**original.permissions,kind:'Blocked'}))
-            save_preferences(original)
-            resume.set();thread.join(3)
-    assert results==[None,None] and not list(directory.iterdir())
     notes=base/'Documents'/'Type T'/'Notes.txt'
-    assert not notes.exists()
+    directory.rmdir()
+    for existing in (False,True):
+        results.clear()
+        for kind,destination in (('save',directory),('note',notes.parent)):
+            if existing:destination.mkdir()
+            commit=actions.output_commits[kind]
+            with patch.dict(actions.output_commits,{kind:Gate()}):
+                waiting.clear();resume.clear()
+                epoch=action_ui.generation(globals(),(kind,))
+                thread=threading.Thread(target=publish)
+                thread.start()
+                try:
+                    assert waiting.wait(3) and destination.exists()==existing
+                    save_preferences(replace(original,permissions={**original.permissions,kind:'Blocked'}))
+                    save_preferences(original)
+                finally:resume.set();thread.join(3)
+                assert not thread.is_alive() and destination.exists()==existing
+                if existing:assert not list(destination.iterdir())
+        assert results==[None,None]
     # Try to swap out both the validated folder and its parent at the
     # last possible instant before opening either kind of private file.
     for owner,method,folder_path in ((actions,'_open_note',notes.parent),

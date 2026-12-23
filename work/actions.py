@@ -115,8 +115,17 @@ def folder(name):
             return Path(os.path.expandvars(winreg.QueryValueEx(k,value)[0]))
     except OSError:return Path.home()/name
 
+def _create_directory(path,kind,allowed):
+    # Each missing component is a separate disk change. Settings can revoke
+    # permission while the worker is locating or pinning its parent.
+    with output_commits[kind]:
+        if kind in output_pending or (allowed is not None and not allowed()):return False
+        try:path.mkdir()
+        except FileExistsError:pass
+        return True
+
 @contextmanager
-def output_directory(name):
+def output_directory(name,kind,allowed):
     import _winapi
     directory=folder(name)/'Type T'
     # Reject UNC/device paths before any filesystem probe. Drive letters may
@@ -136,8 +145,9 @@ def output_directory(name):
                 return _winapi.CreateFile(str(current),0x81,3,0,3,0x02200000,0)
             try:handle=pin()
             except FileNotFoundError:
-                try:current.mkdir()
-                except FileExistsError:pass
+                if not _create_directory(current,kind,allowed):
+                    yield None
+                    return
                 handle=pin()
             handles.callback(_winapi.CloseHandle,handle)
             info=(w.DWORD*2)()  # FileAttributeTagInfo
@@ -171,7 +181,8 @@ def _remove_capture(path):
 
 def save_image(image,allowed=None):
     if allowed is not None and not allowed():return None
-    with output_directory('Pictures') as directory:
+    with output_directory('Pictures','save',allowed) as directory:
+        if directory is None:return None
         return _save_image(directory,image,allowed)
 
 def _save_image(directory,image,allowed):
@@ -214,7 +225,8 @@ def _open_note(path):
 _note_writer=threading.Lock()
 def append_note(text,allowed=None):
     if allowed is not None and not allowed():return None
-    with output_directory('Documents') as directory:
+    with output_directory('Documents','note',allowed) as directory:
+        if directory is None:return None
         return _append_note(directory/'Notes.txt',text,allowed)
 
 def _append_note(path,text,allowed):

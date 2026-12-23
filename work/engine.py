@@ -41,6 +41,7 @@ VSR_VARIANT=re.compile(r'(?<!\w)(?:[pb][. -]*s[. -]*[lr]|v[. -]*s[. -]*l|the s[.
 class CloudRevoked(Exception):pass
 
 TRANSCRIPTION_SECONDS=8
+TRANSCRIPTION_CLOSE_SECONDS=1
 _cloud_lock=threading.Lock()
 _active_cloud=None
 
@@ -55,6 +56,7 @@ class CloudRequest:
         self.cancelled=threading.Event()
         self.done=threading.Event()
         self.task=None
+        self.session=None
         self.error=None
 
     def check(self):
@@ -65,10 +67,17 @@ class CloudRequest:
     def cancel(self):
         if self.cancelled.is_set():return
         self.cancelled.set()
-        task=self.task
-        if task is not None:
-            try:task.get_loop().call_soon_threadsafe(task.cancel)
-            except RuntimeError:pass  # The worker already closed its loop.
+        session=self.session
+        if session is None:return  # send() checks cancellation before opening.
+        loop=session.get_loop()
+        def interrupt():
+            if session.done():return
+            if self.task is not None:self.task.cancel()
+            # Give __aexit__ time to close normally, including when it was
+            # already running at revocation. Abort a stalled close after grace.
+            loop.call_later(TRANSCRIPTION_CLOSE_SECONDS,session.cancel)
+        try:loop.call_soon_threadsafe(interrupt)
+        except RuntimeError:pass  # The worker already closed its loop.
 
     async def resolve(self,host,port,*,family=0,type=0,proto=0,flags=0):
         import isolated,socket
@@ -86,6 +95,7 @@ class CloudRequest:
         return [(af,kind,protocol,canon,tuple(addr)) for af,kind,protocol,canon,addr in rows]
 
     async def send(self,key,recording,keywords):
+        self.session=asyncio.current_task()
         # Only this recording uses this loop. Keep native DNS in a killable
         # helper so loop shutdown never has to wait for a stuck system lookup.
         asyncio.get_running_loop().getaddrinfo=self.resolve
@@ -98,8 +108,7 @@ class CloudRequest:
                 if 'keywords' in params:hints['keywords']=keywords
                 elif 'prompt' in params:hints['prompt']=', '.join(keywords)
                 else:raise TypeError('Transcription vocabulary unsupported')
-            # Cancel only the upload. The owning task must finish __aexit__
-            # before run() releases the single cloud session slot.
+            # Keep upload cancellation separate from the cleanup deadline.
             async def upload():
                 self.check()
                 return await create(model='gpt-transcribe',file=recording,timeout=TRANSCRIPTION_SECONDS,**hints)
@@ -118,6 +127,7 @@ class CloudRequest:
         except asyncio.CancelledError:self.error=CloudRevoked()
         except Exception as exc:self.error=exc
         finally:
+            self.session=None
             with _cloud_lock:_active_cloud=None
             self.done.set()
 

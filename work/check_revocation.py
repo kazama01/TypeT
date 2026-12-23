@@ -210,6 +210,44 @@ def test_voice_accounting(revoke):
         assert len(uploads)==2 and routing.spending.summary()[0]==2
         field.delete(0,'end')
 
+def test_stalled_close(revoke):
+    import asyncio,io
+    from contextlib import asynccontextmanager
+    closing=threading.Event()
+    aborted=threading.Event()
+    results=[]
+    async def create(**kwargs):
+        return SimpleNamespace(text='cloud',usage=SimpleNamespace(seconds=1))
+    @asynccontextmanager
+    async def client(key,check):
+        yield SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=create)))
+        if not closing.is_set():
+            closing.set()
+            try:await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                aborted.set()
+                raise
+    cloud=replace(prefs,cloud_voice=True,cloud_vocabulary=False)
+    def recognize():
+        results.append(engine.recognize(io.BytesIO(b'test'),cloud))
+    with patch.object(routing,'configured_key',return_value='test-only'), \
+         patch.object(routing,'transcription_client',client), \
+         patch.object(routing.spending,'log_audio') as ledger, \
+         patch.object(engine,'TRANSCRIPTION_SECONDS',5 if revoke else .35), \
+         patch.object(engine,'TRANSCRIPTION_CLOSE_SECONDS',.25), \
+         patch.object(engine,'transcribe',return_value='local') as local:
+        caller=threading.Thread(target=recognize)
+        caller.start()
+        assert closing.wait(1)
+        request=engine._active_cloud
+        if revoke:engine.cancel_transcription()
+        caller.join(1)
+        assert results[0][0]=='local' and request.cancelled.is_set()
+        assert aborted.wait(1) and request.done.wait(1) and engine._active_cloud is None
+        recognize()
+        assert results[1]==('cloud','GPT-Transcribe') and ledger.call_count==2
+        local.assert_called_once()
+
 def test_slow_ledger():
     import io
     from contextlib import asynccontextmanager
@@ -355,6 +393,8 @@ try:
     test_voice_executor_deadline()
     test_voice_accounting(False)
     test_voice_accounting(True)
+    test_stalled_close(False)
+    test_stalled_close(True)
     test_slow_ledger()
     test_voice_deadline()
     test_images()
