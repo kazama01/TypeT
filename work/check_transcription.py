@@ -19,7 +19,34 @@ def change(name):
 def say(text):
     engine.whisper=SimpleNamespace(transcribe=lambda *a,**k:([SimpleNamespace(text=text)],None))
     field.delete(0,'end');record();record();idle();pump()
+def verify_cloud():
+    import io
+    from unittest.mock import create_autospec,patch
+    from openai.resources.audio.transcriptions import Transcriptions
+    cloud=replace(ms.Settings(),cloud_voice=True)
+    buf=io.BytesIO(b'test')
+    result=SimpleNamespace(text='Unity',usage=SimpleNamespace(seconds=1))
+    with patch.object(routing,'configured_key',return_value='test'), \
+         patch.object(routing,'api_client') as client, \
+         patch.object(routing.spending,'summary',return_value=None), \
+         patch.object(engine,'transcribe',return_value='local') as local:
+        api=client.return_value.audio.transcriptions
+        api.create=create_autospec(Transcriptions.create,return_value=result).__get__(api,Transcriptions)
+        assert engine.recognize(buf,cloud)==('Unity','GPT-Transcribe')
+        assert 'Unity' in api.create.call_args.kwargs['keywords']
+        def legacy(*,model,file,timeout,prompt):
+            assert 'Unity' in prompt
+            return result
+        api.create=legacy
+        assert engine.recognize(buf,cloud)==('Unity','GPT-Transcribe')
+        local.assert_not_called()
+        for exc,reason in ((TypeError(),'settings'),(TimeoutError(),'temporarily')):
+            def failed(*,model,file,timeout,prompt):raise exc
+            api.create=failed
+            text,source=engine.recognize(buf,cloud)
+            assert text=='local' and reason in source
 try:
+    verify_cloud()
     print('Starting model',engine.speech_name)
     change('base.en')
     if Path('speech-small.en/model.bin').exists():change('small.en')

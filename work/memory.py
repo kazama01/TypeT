@@ -71,11 +71,10 @@ class Memory:
             active=db.execute('SELECT active FROM state').fetchone()[0]
         if self.chat==ident:self.chat=active
 
-    def save(self,ident,user,answer,activate=True):
+    def save(self,ident,user,answer):
         with self.connection() as db:
             db.execute('INSERT INTO turns(chat,user,ja,en) VALUES(?,?,?,?)',
                        (ident,user,answer['ja'],answer['en']))
-            if activate:db.execute('UPDATE state SET active=?',(ident,))
 
     def chats(self):
         with self.connection() as db:
@@ -89,7 +88,8 @@ class Memory:
                 FROM turns WHERE chat=? ORDER BY id DESC LIMIT ?""",(ident,limit)).fetchall()[::-1]
 
     def context(self,question):
-        recent=self.turns(self.chat,6)
+        ident=self.chat
+        recent=self.turns(ident,6)
         older=[]
         if len(recent)==6:
             skip=set('the this that those about from with what when where how can could should would did does are was have you your our for and tell remember again please why who which said'.split())
@@ -99,6 +99,6 @@ class Memory:
                 with self.connection() as db:
                     older=db.execute("""SELECT t.user,t.ja FROM terms JOIN turns t ON t.id=terms.rowid
                         WHERE terms MATCH ? AND t.chat=? AND t.id<? ORDER BY rank,t.id DESC LIMIT 3""",
-                        (query,self.chat,recent[0]['id'])).fetchall()[::-1]
+                        (query,ident,recent[0]['id'])).fetchall()[::-1]
         return dict(history=[dict(user=r['user'],reply=r['ja']) for r in recent],
                     recalled=[dict(user=r['user'][:500],reply=r['ja']) for r in older])

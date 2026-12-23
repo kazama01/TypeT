@@ -87,6 +87,9 @@ def probe_devices(stop,options):
             if proc.poll() is None:proc.kill()
             proc.communicate()
 
+class OwnershipPending(RuntimeError):
+    """The server-side socket is not visible in the Windows TCP table yet."""
+
 class Viewer:
     def __init__(self,stop,intel=False):
         self.intel=intel
@@ -105,10 +108,10 @@ class Viewer:
         try:
             conn.connect()
             local,peer=conn.sock.getsockname(),conn.sock.getpeername()
-            connections=psutil.Process(proc.pid).net_connections(kind='tcp4')
-            owned=any(c.status==psutil.CONN_ESTABLISHED and c.laddr==peer and c.raddr==local
-                      for c in connections)
-            if not owned or self.stop.is_set() or proc.poll() is not None:
+            owners={c.pid for c in psutil.net_connections(kind='tcp4')
+                    if c.status==psutil.CONN_ESTABLISHED and c.laddr==peer and c.raddr==local}
+            if not owners:raise OwnershipPending('Cannot verify local vision server yet')
+            if owners!={proc.pid} or self.stop.is_set() or proc.poll() is not None:
                 raise RuntimeError('Cannot verify local vision server')
             conn.request('GET' if body is None else 'POST',path,body=body,
                          headers={'Content-Type':'application/json','Authorization':'Bearer '+self.key})
@@ -154,7 +157,7 @@ class Viewer:
             if time.monotonic()>until:raise TimeoutError()
             try:
                 if self.call('/health')['status']=='ok':return
-            except (OSError,KeyError):pass
+            except (OwnershipPending,OSError,KeyError):pass
     def describe(self,im):
         buf=io.BytesIO();im.save(buf,'JPEG',quality=91,subsampling=0)
         img='data:image/jpeg;base64,'+base64.b64encode(buf.getvalue()).decode()

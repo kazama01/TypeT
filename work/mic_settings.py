@@ -65,7 +65,9 @@ def load(warn=None):
         raw=json.loads(FILE.read_text(encoding='utf8'))
     except FileNotFoundError:return Settings()
     except (OSError,ValueError):raw=None
-    if (isinstance(raw,dict) and {'permissions','auto_send','idle_mode','enabled','web_mode'}<=raw.keys()
+    shortcut={'enabled','mods','key'}
+    if (isinstance(raw,dict) and shortcut<=raw.keys()
+            and {'permissions','auto_send','idle_mode','web_mode'}<=raw.keys()
             and isinstance(raw['permissions'],dict) and actions.ACTIONS.keys()<=raw['permissions'].keys()):
         try:return Settings(**raw)
         except (ValueError,TypeError):pass
@@ -79,7 +81,13 @@ def load(warn=None):
     if isinstance(levels,dict):
         for key in values['permissions']:
             if levels.get(key) in actions.LEVELS:values['permissions'][key]=levels[key]
-    for key in values.keys()-{'permissions','idle_min','idle_max'}:
+    # An incomplete binding must never acquire a default key or modifier.
+    if shortcut<=raw.keys():
+        combo={key:raw[key] for key in shortcut}
+        try:Settings(**combo)
+        except (TypeError,ValueError):pass
+        else:values.update(combo)
+    for key in values.keys()-shortcut-{'permissions','idle_min','idle_max'}:
         if key not in raw:continue
         try:Settings(**{key:raw[key]})
         except (TypeError,ValueError):continue

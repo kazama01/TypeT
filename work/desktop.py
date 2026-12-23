@@ -790,7 +790,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             return
         except Exception:a=None
         if memory and a:
-            try:memory.save(ident,data['text'],a,activate=False)
+            try:memory.save(ident,data['text'],a)
             except sqlite3.Error:save_failed.set()
         events.put((arrive,a))
     if background_turn:

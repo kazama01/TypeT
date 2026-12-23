@@ -1,9 +1,44 @@
 """Local command interface shared by pet, full window and microphone."""
 import tkinter as tk
+import comtypes
 from tkinter import messagebox,simpledialog
 from PIL import ImageGrab
 import actions
 from local_vision import capture_size
+
+def _uia_call(fn,*args):
+    # Both UI Automation lookups run on fresh worker threads, never on Tk.
+    comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+    try:return fn(*args)
+    finally:comtypes.CoUninitialize()
+
+def _dispatch_click(g,ask,finish):
+    root=g['app']
+    point=root.winfo_pointerxy()
+    epoch=g['chat_epoch']
+    update=g['update']
+    def valid():
+        return g['chat_epoch']==epoch and g['prefs'].permissions.get('click') in ('Ask first','Automatic')
+    def complete(sent):
+        if sent:finish('Click sent')
+        else:update('Target changed · Click cancelled')
+    def perform(target):
+        if not valid():
+            update('Click cancelled');return
+        g['worker'](lambda:_uia_call(actions.click,point,target),complete,'Could not click the target.')
+    def inspected(target):
+        if not target or not valid():
+            update('Could not verify the control under the pointer. Click cancelled.');return
+        if ask or g['prefs'].permissions['click']=='Ask first':
+            pet=g.get('pet')
+            owner=pet.chat if pet and pet.active else root
+            prompt=('Left-click once on this control?\n\n'
+                    f'{target[4][-1][:80]} in {target[3][:80]} at {point}')
+            if not owner.winfo_viewable() or not messagebox.askyesno(
+                    'Type T · Click at pointer',prompt,parent=owner,default='no'):
+                update('Click cancelled');return
+        root.after(180,perform,target)
+    g['worker'](lambda:_uia_call(actions.window_info,point),inspected,'Could not inspect the target.')
 
 def dispatch(g,command,*,confirm=False,preserve_draft=False):
     kind,arg=command
@@ -33,25 +68,18 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         if not arg:update('Search cancelled.');return
     if kind=='copy' and not g['last_reply']:
         update('There is no reply to copy in this chat.');return
-    target=None
-    if kind=='click':
-        point=root.winfo_pointerxy()
-        target=actions.window_info(point)
-        if not target:
-            update('Could not verify the control under the pointer. Click cancelled.');return
-        arg=f'{target[4][-1][:80]} in {target[3][:80]} at {point}'
     details={
         'handoff':'Replace the clipboard with this task and open Skydive. Paste and send it there yourself.',
         'save':'Save the primary screen to Pictures / Type T as a PNG.',
         'look':'Upload a fresh image of your primary screen to GPT. This can include private information and incur API charges.',
         'copy':'Replace your clipboard with the last English reply.',
         'find':'Search filenames in Desktop, Downloads, Documents and Pictures. Results stay local.',
-        'click':'Left-click once at the current target. Check the control before approving.',
         'type':'Insert in the focused Notepad editor after 4 seconds. Selected text will be replaced.',
         'note':'Append a line to Documents / Type T / Notes.txt.',
     }
     prompt=details.get(kind,label)+('\n\n'+arg if arg else '')
-    if (confirm or mode=='Ask first') and not messagebox.askyesno('Type T · '+label,prompt,parent=owner,default='no'):
+    ask=confirm or mode=='Ask first'
+    if kind!='click' and ask and not messagebox.askyesno('Type T · '+label,prompt,parent=owner,default='no'):
         update('Cancelled · Nothing sent');return
     submitted=field.get()
     def clear_submitted():
@@ -142,10 +170,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         g['worker'](lambda:actions.append_note(arg),
                     lambda _:finish('Added to Documents / Type T / Notes.txt'),'Could not save note.')
     elif kind=='click':
-        def perform():
-            if actions.click(point,target):finish('Click sent')
-            else:update('Target changed · Click cancelled')
-        root.after(180,perform)
+        _dispatch_click(g,ask,finish)
     elif kind=='type':
         def countdown(n):
             if n:

@@ -1,4 +1,5 @@
 import io,json,subprocess,os,sys,threading,base64,shutil,re,webbrowser,urllib.request
+import inspect
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 root=Path(__file__).resolve().parent
@@ -24,22 +25,37 @@ def select_speech(name):
 
 VSR_VARIANT=re.compile(r'(?<!\w)(?:[pb][. -]*s[. -]*[lr]|v[. -]*s[. -]*l|the s[. -]*r|fierce art)(?!\w)',re.I)
 def recognize(buf,prefs):
+    source=speech_name
     if prefs.cloud_voice:
         try:
             key=routing.configured_key()
-            if not key:raise RuntimeError('Missing key')
+            if not key:raise ValueError('Missing key')
             keywords=[s.strip() for s in prefs.vocabulary.split(',') if s.strip()]
             if 'VSR' in keywords:keywords=list(dict.fromkeys(keywords+['BSR','PSL']))
-            result=routing.api_client(key).audio.transcriptions.create(model='gpt-transcribe',
-                file=('voice.wav',buf.getvalue(),'audio/wav'),timeout=8,**({'keywords':keywords} if keywords else {}))
+            create=routing.api_client(key).audio.transcriptions.create
+            hints={}
+            if keywords:
+                params=inspect.signature(create).parameters
+                if 'keywords' in params:hints['keywords']=keywords
+                elif 'prompt' in params:hints['prompt']=', '.join(keywords)
+                else:raise TypeError('Transcription vocabulary unsupported')
+            result=create(model='gpt-transcribe',file=('voice.wav',buf.getvalue(),'audio/wav'),timeout=8,**hints)
+        except Exception as exc:
+            code=getattr(exc,'status_code',None)
+            if isinstance(exc,(TypeError,ValueError,AttributeError)) or code in (400,401,403,404,422):
+                source='Local fallback · Check cloud transcription settings'
+            elif isinstance(exc,OSError) or code in (408,429) or (isinstance(code,int) and code>=500) or type(exc).__name__ in ('APIConnectionError','APITimeoutError'):
+                source='Local fallback · Cloud temporarily unavailable'
+            else:raise
+        else:
             try:
                 stats=routing.spending.summary(audio_seconds=result.usage.seconds)
                 routing.spending.changes.put(stats)
             except Exception:routing.spending.changes.put(None)
             if result.text.strip():return result.text.strip(),'GPT-Transcribe'
-        except Exception:pass
+            source='Local fallback · No cloud speech detected'
         buf.seek(0)
-    return transcribe(buf,prefs.vocabulary),('Local fallback' if prefs.cloud_voice else speech_name)
+    return transcribe(buf,prefs.vocabulary),source
 def transcribe(buf,vocabulary):
     hints=[word.strip() for word in vocabulary.split(',') if word.strip()]
     prompt=', '.join(hints).rstrip('.')+'.' if hints else None

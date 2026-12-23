@@ -4,6 +4,8 @@ import socket
 import subprocess
 import sys
 import threading
+import http.client
+import psutil
 from unittest.mock import patch
 
 from PIL import Image
@@ -47,6 +49,27 @@ proc=subprocess.Popen([sys._base_executable,'-c',SERVER],stdout=subprocess.PIPE,
 try:
     viewer.proc=proc
     viewer.port=int(proc.stdout.readline())
+    actual=viewer.port
+    snapshots=[]
+    requests=[]
+    connections=psutil.net_connections
+    request=http.client.HTTPConnection.request
+    def snapshot(**kwargs):
+        snapshots.append(1)
+        return [] if len(snapshots)==1 else connections(**kwargs)
+    def send(conn,*args,**kwargs):
+        requests.append(len(snapshots))
+        return request(conn,*args,**kwargs)
+    def existing_child(*args,**kwargs):
+        viewer.port=actual
+        return proc
+    with patch.object(Path,'is_file',return_value=True), \
+         patch('local_vision.probe_devices',return_value='Vulkan0: NVIDIA GeForce RTX 5060'), \
+         patch.object(subprocess,'Popen',side_effect=existing_child), \
+         patch.object(psutil,'net_connections',side_effect=snapshot), \
+         patch.object(http.client.HTTPConnection,'request',send):
+        viewer.start()
+        assert requests==[2]
     assert viewer.call('/health')=={'status':'ok'}
     image=Image.new('RGB',(32,32),'navy')
     assert viewer.describe(image)=='synthetic'

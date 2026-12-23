@@ -86,7 +86,8 @@ try:
             sky_button.invoke()
             assert not actions.launch.called and messagebox.askyesno.called
             messagebox.askyesno.reset_mock()
-            for k,v in actions.ACTIONS.items():run(v[2])
+            for k,v in actions.ACTIONS.items():
+                run(v[2]);idle()
             assert messagebox.askyesno.call_count==len(actions.ACTIONS)
             assert not actions.launch.called and not actions.volume.called and not actions.click.called
             assert not root.clipboard_clear.called and not action_ui.ImageGrab.grab.called and not sent
@@ -126,7 +127,24 @@ try:
     root.clipboard_append.reset_mock()
     run('Copy that to my clipboard')
     run('Turn down the volume');actions.volume.assert_called_once_with('down')
-    run('Click that button');pump(.3);assert actions.click.called
+    run('Click that button');idle();assert actions.click.called
+    workers=[]
+    beats=[]
+    def slow(result):
+        workers.append(threading.get_ident())
+        app_timer.wait(.35)
+        return result
+    app_timer=threading.Event()
+    def heartbeat():
+        beats.append(len(workers))
+        if busy:app.after(20,heartbeat)
+    target=actions.window_info.return_value
+    with patch.object(actions,'window_info',lambda p:slow(target)), \
+         patch.object(actions,'click',lambda p,t:slow(False)):
+        app.after(10,heartbeat)
+        run('Click that button');idle()
+        assert 1 in beats and 2 in beats and threading.get_ident() not in workers
+        assert 'cancelled' in status['text']
     run('Add a note hello');idle();assert (base/'Documents'/'Type T'/'Notes.txt').read_text().strip()=='hello'
     with patch.object(actions,'append_note',side_effect=PermissionError()):
         run('Add a note retry later');idle()

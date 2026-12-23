@@ -4,6 +4,13 @@ from dataclasses import replace
 scratch=tempfile.TemporaryDirectory()
 ms.FILE=Path(scratch.name)/'config.json'
 assert ms.load()==ms.Settings()
+for field_name,invalid in [('key','F13'),('key',None),('mods',0),('mods',None)]:
+    data=ms.asdict(ms.Settings(enabled=True,mods=2,key='F9',cloud_voice=True,auto_send=True))
+    if invalid is None:del data[field_name]
+    else:data[field_name]=invalid
+    ms.FILE.write_text(ms.json.dumps(data))
+    recovered=ms.load()
+    assert not recovered.enabled and not recovered.register(lambda:None).active
 for key in ('live_scale','manual_scale'):
     ms.FILE.write_text(ms.json.dumps({**ms.asdict(ms.Settings()),key:75.0}))
     warnings=[]
