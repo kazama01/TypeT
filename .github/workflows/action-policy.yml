@@ -1,0 +1,21 @@
+name: Desktop authorization tests
+
+on:
+  pull_request:
+    paths:
+      - 'work/**/*.py'
+      - '.github/workflows/action-policy.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check automatic actions and screen privacy offline
+        run: python -S -X utf8 work/check_policy.py
