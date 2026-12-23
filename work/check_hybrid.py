@@ -69,6 +69,16 @@ with patch.object(engine,'reply') as reply:
     pet.entryvar.set("What's the latest? Don't search online.")
     submit(requested_route='web')
     assert not astra_pending and not reply.called
+    def failed_audio(data,on_text):
+        on_text(dict(en='Subtitle only',ja='字幕'))
+        raise RuntimeError('synthesis unavailable')
+    reply.side_effect=failed_audio
+    pet.entryvar.set('hello');pet.send_text();idle()
+    assert en['text']=='Subtitle only' and not memory.turns(memory.chat)
+    reply.side_effect=None
+    reply.return_value=dict(en='Hello',ja='こんにちは',audio=Path('47-0.wav').read_bytes())
+    submit();idle()
+    assert len(memory.turns(memory.chat))==1
 from PIL import Image
 with patch.object(routing,'deliver') as decide,patch.object(engine,'reply') as answer:
     preview(Image.new('RGB',(20,20)))

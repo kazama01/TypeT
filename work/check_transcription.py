@@ -78,6 +78,15 @@ def verify_cloud():
 try:
     verify_cloud()
     print('Starting model',engine.speech_name)
+    from unittest.mock import patch
+    with patch.object(engine,'select_speech',side_effect=[FileNotFoundError(),None]) as select:
+        engine.start_speech('base.en')
+        assert [call.args[0] for call in select.call_args_list]==['base.en','small.en']
+    other='base.en' if engine.speech_name=='small.en' else 'small.en'
+    original=ms.FILE.read_bytes()
+    with patch.object(engine,'prepare_speech',side_effect=FileNotFoundError):
+        save_preferences(replace(prefs,speech_model=other));idle()
+        assert ms.FILE.read_bytes()==original and prefs.speech_model==engine.speech_name!=other
     change('base.en')
     if Path('speech-small.en/model.bin').exists():change('small.en')
     for text in ('P S L','BSR','BSL','VSL','What about B.S.R.?'):

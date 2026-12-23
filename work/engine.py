@@ -19,23 +19,31 @@ def reserve_speech():
 
 whisper=None
 speech_name=None
-def select_speech(name,*,ticket=None):
-    global whisper,speech_name
-    if ticket is None:ticket=reserve_speech()
-    with speech_lock:
-        if ticket!=speech_generation:return False
-        if name==speech_name:return True
+def prepare_speech(name):
     if name=='small.en':
         folder=root/'speech-small.en'
     elif name=='base.en':
         folder=next((f.parent for f in (root/'speech').rglob('vocabulary.txt') if (f.parent/'model.bin').is_file()),root/'localmodel')
     else:raise ValueError('Unknown speech model')
     if not (folder/'model.bin').is_file():raise FileNotFoundError(name)
-    model=WhisperModel(str(folder),device='cpu',compute_type='int8',cpu_threads=4,local_files_only=True)
+    return WhisperModel(str(folder),device='cpu',compute_type='int8',cpu_threads=4,local_files_only=True)
+
+def select_speech(name,model=None,*,ticket=None):
+    global whisper,speech_name
+    if ticket is None:ticket=reserve_speech()
+    with speech_lock:
+        if ticket!=speech_generation:return False
+        if name==speech_name:return True
+    if model is None:model=prepare_speech(name)
     with speech_lock:
         if ticket!=speech_generation:return False
         whisper,speech_name=model,name
         return True
+
+def start_speech(preferred):
+    try:select_speech(preferred)
+    except (OSError,RuntimeError,ValueError):
+        select_speech('small.en' if preferred=='base.en' else 'base.en')
 
 VSR_VARIANT=re.compile(r'(?<!\w)(?:[pb][. -]*s[. -]*[lr]|v[. -]*s[. -]*l|the s[. -]*r|fierce art)(?!\w)',re.I)
 class CloudRevoked(Exception):pass

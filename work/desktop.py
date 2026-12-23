@@ -458,9 +458,7 @@ def load():
     import engine,sounddevice as sd,numpy as np
     import acknowledgments as cues
     acknowledgments.update(cues.load(engine.render_reply))
-    try:engine.select_speech(prefs.speech_model)
-    except (OSError,RuntimeError,ValueError):
-        engine.select_speech('base.en')
+    engine.start_speech(prefs.speech_model)
 def loaded(_):
     restore()
     if settings_warnings:update(settings_warnings[0])
@@ -845,15 +843,18 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         status.config(text=f'Subtitles in {time.monotonic()-started:.1f}s  ·  Preparing audio…')
     def notify(a):
         if background_turn:return
-        if memory:
-            try:memory.save(ident,data['text'],a)
-            except sqlite3.Error:save_failed.set()
         events.put((captions_ready,a))
     def generate():
         routing.check_screen(image,screen_allowed)
-        if image is None:return engine.reply(data,on_text=notify)
-        with tempfile.TemporaryDirectory(prefix='TypeT-') as tmp:
-            f=Path(tmp)/'screen.png';image.save(f,compress_level=1);return engine.reply(data,f,on_text=notify)
+        if image is None:a=engine.reply(data,on_text=notify)
+        else:
+            with tempfile.TemporaryDirectory(prefix='TypeT-') as tmp:
+                f=Path(tmp)/'screen.png';image.save(f,compress_level=1)
+                a=engine.reply(data,f,on_text=notify)
+        if memory and a and 'audio' in a:
+            try:memory.save(ident,data['text'],a)
+            except sqlite3.Error:save_failed.set()
+        return a
     def handle_intent(a):
         nonlocal image,screen_allowed
         if epoch!=chat_epoch:return
@@ -979,9 +980,6 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             events.put((arrive,error))
             return
         except Exception:a=None
-        if memory and a:
-            try:memory.save(ident,data['text'],a)
-            except sqlite3.Error:save_failed.set()
         events.put((arrive,a))
     if check_context:
         def check_sharing():
@@ -1199,15 +1197,26 @@ app.bind_all('<ButtonPress>',restart_idle,add='+')
 restart_idle()
 hotkey=prefs.register(mic_pressed)
 mic_hint=prefs.hint(hotkey)
-def save_preferences(new):
+def save_preferences(new,prepared=None):
     keys={k for k in actions.output_commits if prefs.permissions.get(k)!=new.permissions.get(k)}
     # A queued settings snapshot may change the baseline before this one runs.
     if output_changes:keys.update(actions.output_pending)
-    change_outputs(keys,lambda:apply_preferences(new))
-def apply_preferences(new):
+    change_outputs(keys,lambda:apply_preferences(new,prepared))
+def apply_preferences(new,prepared=None):
     global prefs,hotkey,mic_hint,latest,scene,cloud_generation
+    if prepared is None and new.speech_model!=prefs.speech_model and new.speech_model!=engine.speech_name:
+        ticket=engine.reserve_speech()
+        def ready(model):
+            if ticket!=engine.speech_generation:return
+            try:save_preferences(new,model)
+            except (OSError,ValueError) as exc:update('Settings not saved · '+str(exc))
+        update('Loading '+new.speech_model+'…',True)
+        worker(lambda:engine.prepare_speech(new.speech_model),ready,
+               'Settings not saved · Model unavailable · Still using '+engine.speech_name)
+        return
     hotkey=mic_settings.apply(hotkey,new,mic_pressed)
-    switch_model=new.speech_model!=prefs.speech_model
+    if prepared is None:engine.reserve_speech()
+    if prepared is not None:engine.select_speech(new.speech_model,prepared)
     if new.background_volume!=prefs.background_volume and speech is not None:
         duck.stop()
         duck.start(new.background_volume,max(0,speech.duration+speech.started-time.perf_counter()))
@@ -1226,14 +1235,9 @@ def apply_preferences(new):
         liveinfo.config(text='Reading at new resolution…')
     mic_hint=prefs.hint(hotkey)
     footer.config(text=mic_hint+'  ·  '+('Astra notes' if astra_notes else '/astra')+'  ·  VOICEVOX:ナースロボ＿タイプＴ')
-    status.config(text='Ready  ·  Settings saved')
+    # A concurrent permission change must not unlock a pending utterance or action.
+    if prepared is not None or not busy:update('Ready  ·  Settings saved')
     if globals().get('pet'):pet.last=None
-    if switch_model:ticket=engine.reserve_speech()
-    if switch_model and engine.speech_name!=new.speech_model:
-        update('Loading '+new.speech_model+'…',True)
-        worker(lambda:engine.select_speech(new.speech_model,ticket=ticket),
-               lambda selected:selected and ticket==engine.speech_generation and update('Ready · '+new.speech_model+' loaded'),
-               'Model unavailable · Still using '+engine.speech_name)
 app.protocol('WM_DELETE_WINDOW',close)
 update('Loading local speech models…',True)
 app.update_idletasks()
