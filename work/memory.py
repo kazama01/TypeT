@@ -140,7 +140,15 @@ class Memory:
             FROM turns WHERE chat=? ORDER BY id DESC LIMIT ?""",(ident,limit)).fetchall()[::-1]
 
     def context(self,question,ident=None,*,include_history=True):
-        if ident is None:ident=self.ensure_chat()
+        if ident is not None:return self._read_context(question,ident,include_history)
+        # A deletion may commit between selection and the first snapshot
+        # read. Only implicit lookups may follow the replacement selection.
+        while True:
+            selected=self.ensure_chat()
+            try:return self._read_context(question,selected,include_history)
+            except MissingChat:continue
+
+    def _read_context(self,question,ident,include_history):
         older=[]
         with self.connection() as db:
             # Read history and search results from the same snapshot.

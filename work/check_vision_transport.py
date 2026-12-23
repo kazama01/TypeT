@@ -8,12 +8,32 @@ import time
 import http.client
 import psutil
 import local_vision
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 
 from PIL import Image
 from child_env import child_env
 from local_vision import Viewer,probe_devices
 
+def check_expired_send():
+    # Advance the clock during watchdog startup without running its callback.
+    viewer=Viewer(threading.Event())
+    viewer.port=12345
+    viewer.proc=Mock(pid=42)
+    viewer.proc.poll.return_value=None
+    with patch.object(http.client,'HTTPConnection') as connect, \
+         patch.object(local_vision,'socket_owners',return_value={42}), \
+         patch.object(threading,'Thread') as watcher, \
+         patch.object(time,'monotonic',return_value=10) as clock:
+        def stall():clock.return_value=12
+        watcher.return_value.start.side_effect=stall
+        try:viewer.call('/v1/chat/completions',{'image':'synthetic'},timeout=2)
+        except TimeoutError:pass
+        else:raise AssertionError('Expired request accepted')
+        watcher.return_value.start.assert_called_once()
+        connect.return_value.request.assert_not_called()
+        connect.return_value.close.assert_called_once()
+
+check_expired_send()
 
 SERVER="""
 from http.server import BaseHTTPRequestHandler,HTTPServer

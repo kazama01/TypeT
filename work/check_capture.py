@@ -335,6 +335,39 @@ try:
     assert failures and not delivered and not busy and not _capture_pending
     assert 'cleanup failed' in status['text'] and app.attributes('-alpha')==alpha
     assert other.attributes('-alpha')==1
+    # Timeout while a helper is running. Even if it returns before Tk can
+    # restore the window, no new capture may snapshot its temporary zero.
+    attributes('-alpha',.65)
+    original_alpha=attributes('-alpha')
+    restore_attempts=[]
+    unblock_restore=False
+    worker_release=threading.Event()
+    def reject_restore(*args):
+        if args==('-alpha',original_alpha):
+            restore_attempts.append(threading.current_thread())
+            if not unblock_restore:raise tk.TclError('window temporarily busy')
+        return attributes(*args)
+    def late_image(deadline,allowed):
+        worker_release.wait(3)
+        return Image.new('RGB',(8,8))
+    with patch.object(other,'attributes',reject_restore),patch.object(action_ui,'CAPTURE_SECONDS',.35), \
+         patch.object(action_ui,'_grab_image',side_effect=late_image) as grab:
+        update('Capturing',True)
+        action_ui.capture_hidden(globals(),[other,app],None,delivered.append,delay=0)
+        pump(.55)
+        worker_release.set()
+        pump(.15)
+        assert len(restore_attempts)>=2 and attributes('-alpha')==0
+        assert _capture_pending and busy and not delivered
+        action_ui.capture_hidden(globals(),[other,app],None,delivered.append,delay=0)
+        pump(.08)
+        assert grab.call_count==1 and busy
+        unblock_restore=True
+        pump(.35)
+        assert not _capture_pending and not busy and not delivered
+        assert all(thread is threading.main_thread() for thread in restore_attempts)
+        assert attributes('-alpha')==original_alpha and app.attributes('-alpha')==alpha
+    attributes('-alpha',1)
     started=threading.Event()
     cancelled=threading.Event()
     release=threading.Event()

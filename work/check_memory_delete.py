@@ -2,7 +2,7 @@
 from pathlib import Path
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier,Event
 from contextlib import contextmanager
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -68,6 +68,31 @@ def enable_wal(store):
     # Allow another window's write to commit while the test reader is open.
     with store.connection() as db:
         assert db.execute('PRAGMA journal_mode=WAL').fetchone()[0]=='wal'
+
+def check_deleted_selection(path):
+    store=Memory(path)
+    old=store.chat
+    store.save(old,'deleted',dict(ja='old',en='old'))
+    selected,resume=Event(),Event()
+    ensure=store.ensure_chat
+    def pause_selection():
+        ident=ensure()
+        if ident==old:
+            selected.set()
+            assert resume.wait(5)
+        return ident
+    with patch.object(store,'ensure_chat',pause_selection),ThreadPoolExecutor(max_workers=1) as pool:
+        pending=pool.submit(store.context,'hello')
+        try:
+            assert selected.wait(5)
+            store.delete(old)
+            replacement=store.chat
+        finally:resume.set()
+        assert pending.result(timeout=5)==dict(history=[],recalled=[])
+    assert store.chat==replacement!=old
+    try:store.context('hello',old)
+    except MissingChat:pass
+    else:raise AssertionError('Explicit lookup silently switched to another chat')
 
 def check_snapshot(path):
     reader=Memory(path)
@@ -135,6 +160,7 @@ with TemporaryDirectory() as tmp:
     check_busy_startup(Path(tmp)/'busy.db')
     check_selection(Path(tmp)/'race.db')
     check_concurrent_repair(Path(tmp)/'repair.db')
+    check_deleted_selection(Path(tmp)/'deleted-selection.db')
     check_snapshot(Path(tmp)/'snapshot.db')
     owner=Memory(Path(tmp)/'different-selections.db')
     other=Memory(owner.path)

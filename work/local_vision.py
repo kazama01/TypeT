@@ -231,6 +231,9 @@ class Viewer:
             watcher.start()
             try:
                 if self.stop.is_set():raise RuntimeError('Vision request cancelled')
+                # Starting the watchdog can itself consume the remaining time.
+                # The watchdog may not have run yet, so check before sending.
+                if time.monotonic()>=deadline:raise TimeoutError('Vision request timed out')
                 conn.request('GET' if body is None else 'POST',path,body=body,
                              headers={'Content-Type':'application/json','Authorization':'Bearer '+self.key})
                 with conn.getresponse() as response:

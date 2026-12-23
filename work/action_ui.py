@@ -23,8 +23,8 @@ def _grab_image(deadline,allowed):
 
 def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     """Hide and restore windows on Tk. Only the worker touches screenshot pixels."""
-    # All slot transitions happen on Tk. A timed-out worker still owns its
-    # slot until its completion event has been consumed.
+    # All slot transitions happen on Tk. A capture owns its slot until
+    # the worker has returned AND all surviving windows are restored.
     if g.get('_capture_pending'):
         owns=g.get('_capture_epoch')==g['chat_epoch']
         g['update']('Previous capture still running · Try again later.',owns and g['_capture_pending']=='active')
@@ -51,24 +51,36 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
             return image if scale is None else capture_size(image,scale)
         except Exception:
             return None
+    def release_slot():
+        if visible:return
+        g['_capture_pending']='expired' if running else None
+        if not running:g.pop('_capture_epoch',None)
+    def restore():
+        retry=[]
+        for window,alpha in visible:
+            try:
+                if window.winfo_exists():window.attributes('-alpha',alpha)
+            except tk.TclError:retry.append((window,alpha))
+        visible[:]=retry
+        if retry:
+            # Keep the original alpha across Tk turns. Retrying cleanup must
+            # never retain or deliver the failed capture's image.
+            root.after(50,retry_restore)
+            return False
+        release_slot()
+        return True
+    def retry_restore():
+        if restore() and g['chat_epoch']==chat:
+            g['update']('Screen capture cleanup failed · Nothing sent.')
     def complete(image,expired=False):
         nonlocal timer
         if timer is None:return
         pending,timer=timer,None
         g.pop('_cancel_capture',None)
         failed=False
-        try:
-            try:root.after_cancel(pending)
-            except tk.TclError:failed=True
-            for window,alpha in visible:
-                for _ in range(2):
-                    try:
-                        if window.winfo_exists():window.attributes('-alpha',alpha)
-                        break
-                    except tk.TclError:failed=True
-        finally:
-            g['_capture_pending']='expired' if running else None
-            if not running:g.pop('_capture_epoch',None)
+        try:root.after_cancel(pending)
+        except tk.TclError:failed=True
+        if not restore():return
         # The windows and capture slot are shared. The status, input lock and
         # delivery callback belong exclusively to the initiating conversation.
         if g['chat_epoch']!=chat:return
@@ -95,9 +107,7 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     def finished(image):
         nonlocal running
         running=False
-        if timer is None:
-            g['_capture_pending']=None
-            g.pop('_capture_epoch',None)
+        if timer is None:release_slot()
         else:complete(image)
     def start():
         nonlocal running
