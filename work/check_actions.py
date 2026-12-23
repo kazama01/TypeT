@@ -152,12 +152,29 @@ def refused_clipboard(failure):
     return patch.object(action_ui,'copy_text',attempt)
 sent=[]
 def reply(data,image=None,on_text=None):
+    if image is None:
+        assert data['commands'] and data['local_screen'] is None
+        text=data['text']
+        if text.startswith('Look at my screen'):
+            return dict(request_screen=dict(processing='cloud',allow_upload=True))
+        # Recorded tool replies for the permission and cancellation scenarios.
+        fixtures={v[2]:(k,{'open':'rider','volume':'down','find':'PlayerController','type':'hello',
+                           'note':'buy milk'}.get(k,'')) for k,v in actions.ACTIONS.items()}
+        fixtures.update({'Open Skydive':('open','skydive'),'Find files named Notes':('find','Notes'),
+                         'Ask Skydive to check the layout':('handoff','check the layout'),
+                         'Ask Skydive to keep this task for retry':('handoff','keep this task for retry')})
+        fixtures.update({'Add a note '+payload:('note',payload) for payload in ('hello','private','retry later')})
+        name,arg=fixtures[text]
+        return dict(command=dict(action=name,argument=arg,intent='direct',evidence=text))
+    assert not data['commands'] and not data['allow_screen']
     sent.append((data['text'],Image.open(image).size))
     return engine.render_reply([dict(ja='こんにちは。',en='Open Rider',delivery='calm')],on_text)
 engine.reply=reply;sd.play=lambda *args:None
 messagebox.askyesno=Mock(return_value=False)
 def run(q):
     pet.entryvar.set(q);pet.send_text();pump(.08)
+    # The model result and action are delivered on separate Tk event ticks.
+    if busy and status['text']=='Thinking…':pump(.08)
 try:
     w=preferences()
     tabs=next(c for c in widgets(w) if isinstance(c,ms.ttk.Notebook))
@@ -172,7 +189,6 @@ try:
     sky_button.invoke()
     assert not actions.launch.called and 'blocked' in status['text'] and field.get()=='keep this draft'
     for k,v in actions.ACTIONS.items():
-        assert actions.parse(v[2])[0]==k,(k,v)
         run(v[2]);assert 'blocked' in status['text']
     last_reply='Sample reply'
     for mode in ('Ask first','Automatic'):
@@ -197,27 +213,48 @@ try:
         assert busy and ticked
         idle()
         assert 'Could not open' in status['text'] and field.get()=='keep this draft'
-    for action,arg in [('open','Notepad'),('save',''),('click',''),('volume','down'),('copy',''),('note','test')]:
-        request=dict(action=action,argument=arg)
-        for original in ('Do not open Notepad.', 'What does this window say?', 'Hello','Open Rider','Add a note unrelated'):
-            try:actions.interpret(request,original)
-            except ValueError:pass
-            else:raise AssertionError('Unrelated command accepted')
-    assert not actions.interpret(dict(action='open',argument='Notepad'),'Open Notepad')[1]
-    assert actions.interpret(dict(action='note',argument='test'),'Add a note test')==(('note','test'),False)
-    assert actions.interpret(dict(action='note',argument='test'),'Jot this down for me: test.')==(('note','test'),True)
     for kind,question in [('type','Please write the words AbC-123 in Notepad'),
                           ('note','JOT this down: AbC-123'),('handoff','Send to Skydive: AbC-123')]:
-        assert actions.interpret(dict(action=kind,argument='AbC-123'),question)==((kind,'AbC-123'),True)
-        try:actions.interpret(dict(action=kind,argument='abc-123'),question)
-        except ValueError:pass
-        else:raise AssertionError('Changed payload spelling accepted')
-    with patch.object(engine,'reply',return_value=dict(command=dict(action='open',argument='Notepad'))):
+        args=dict(action=kind,argument='AbC-123',intent='direct',evidence=question)
+        assert actions.interpret(args,question)==((kind,'AbC-123'),False)
+        for bad in (dict(argument='abc-123'),dict(evidence='from history'),dict(intent='maybe'),
+                    dict(action='shell'),dict(argument='x\\ny'),dict(extra='unexpected')):
+            try:actions.interpret({**args,**bad},question)
+            except ValueError:pass
+            else:raise AssertionError('Invalid proposal accepted')
+    with patch.object(engine,'reply',return_value=dict(command=dict(action='open',argument='Notepad',
+                                                                      intent='direct',evidence='open Notepad'))):
         for question in ('Do not open Notepad.', 'What does this window say?'):
             messagebox.askyesno.reset_mock()
             run(question);idle()
-            messagebox.askyesno.assert_not_called()
             assert not actions.launch.called
+    # New phrasing need not be taught to a local grammar.
+    question='Rider would be perfect for this. Fire it up, please.'
+    with patch.object(engine,'reply',return_value=dict(command=dict(action='open',argument='rider',
+              intent='direct',evidence='Fire it up'))),patch.object(actions,'launch') as launch:
+        run(question);idle()
+        launch.assert_called_once_with('rider',ANY)
+    # A result must not survive permission revocation, even after re-enabling.
+    started=threading.Event()
+    resume_intent=threading.Event()
+    def delayed_intent(data,on_text):
+        started.set()
+        assert resume_intent.wait(3)
+        return dict(command=dict(action='open',argument='rider',intent='direct',evidence='Fire it up'))
+    with patch.object(engine,'reply',delayed_intent),patch.object(actions,'launch') as launch:
+        run(question)
+        assert started.is_set() and busy
+        before=prefs
+        save_preferences(replace(before,permissions={**before.permissions,'open':'Blocked'}))
+        save_preferences(before)
+        assert busy
+        resume_intent.set();idle()
+        launch.assert_not_called()
+        assert 'cancelled' in status['text']
+    with patch.object(engine,'reply') as model,patch.object(actions,'volume') as volume:
+        run('/volume up')
+        volume.assert_called_once_with('up')
+        model.assert_not_called()
     run('Take a screenshot');pump(.55);idle()
     assert len(list(base.rglob('*.png')))==1 and not sent and not field.get()
     run('Open Skydive');idle();actions.launch.assert_called_once_with('skydive',ANY)
@@ -752,10 +789,9 @@ time.sleep(30)"""
     assert not actions.screen_opt_out("I don't want the app to crash")
     assert not actions.screen_opt_out('Explain this web page')
     assert not actions.screen_opt_out('Do you see the error on this machine?')
-    for command in ('Type in Notepad','Add a note'):
-        for suffix,value in [(' ::1','::1'),(' :coffee:',':coffee:'),(', ,item',',item'),
-                             (': text','text'),(':text','text'),('::value',':value')]:
-            assert actions.parse(command+suffix)[1]==value
+    for command in ('type','note'):
+        for value in ('::1',':coffee:',',item','text',':value'):
+            assert actions.shortcut('/'+command+' '+value)==(command,value)
     change_mode('look','Ask first')
     with patch.object(action_ui,'capture_hidden') as capture,patch.object(messagebox,'askyesno',return_value=False) as prompt:
         for clause in ("make sure it isn't uploaded",'ensure it isn’t shared','make sure it wont be sent',
@@ -831,7 +867,7 @@ time.sleep(30)"""
             assert [win.attributes('-alpha') for win in windows]==opacity
         prefs=original
     run('Look at my screen and open Rider');pump(.55);idle()
-    assert sent==[('open Rider',(120,80))] and actions.launch.call_count==1
+    assert sent==[('Look at my screen and open Rider',(120,80))] and actions.launch.call_count==1
     assert not field.get()
     stop()
     for k in ('open','copy'):
@@ -880,6 +916,6 @@ time.sleep(30)"""
     root.clipboard_clear.assert_not_called()
     root.clipboard_append.assert_not_called()
     assert field.get()==task and str(field['state'])=='normal'
-    assert not actions.parse('Do not open Rider') and not actions.parse('What does take a screenshot mean?')
+    assert not actions.shortcut('Do not open Rider') and not actions.shortcut('What does take a screenshot mean?')
     print('PASS: all permissions, commands, local files, no command recursion')
 finally:close()

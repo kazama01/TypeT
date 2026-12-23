@@ -5,6 +5,8 @@ sd.play=Mock()
 started=threading.Event()
 release=threading.Event()
 def fake(data,image=None,on_text=None):
+    if data.get('commands'):
+        return dict(command=dict(action=kind,argument='',intent='direct',evidence=data['text']))
     started.set()
     assert release.wait(10)
     return dict(audio=Path('47-0.wav').read_bytes(),ja='はい。',en='Answer',route='Test',findings='Details')

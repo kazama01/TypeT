@@ -13,6 +13,19 @@ This is a source snapshot. A fresh clone needs local artwork and speech resource
 5. For API mode, set OPENAI_API_KEY in the ignored `.env.local` at the repository root. For Codex tasks, install and sign in to the Codex CLI.
 6. Start with `.\.venv\Scripts\python.exe desktop.py`. The optional Windows launcher in `launcher.cs` expects to run from a sibling `outputs` directory.
 
+## Voice and text commands
+
+Ask naturally, for example “Rider would be perfect for this. Fire it up, please.” Luna chooses a reply, one action, or a request for screen context in the normal chat call. The same structured choices apply to the Codex fallback. Type T checks app names and literal arguments locally and applies **Settings → Permissions**. An indirect action can still prompt for confirmation in Automatic mode. Use Ask first for sensitive operations.
+
+Ordinary requests, including the contents of notes and typing requests, go to the chat model. For local actions without a chat request, type one of these shortcuts:
+
+- `/save`, `/open Rider`, `/copy`, `/volume down`, `/click`
+- `/find PlayerController`, `/note Fix shaders`, `/type Hello`, `/handoff Check the layout`
+
+These shortcuts still respect permissions. Voice transcription has its own local or cloud setting. `/look` requests an image for GPT. `/web question` sends the query directly to Codex search. `/astra question` requests Codex reasoning and uses the configured chat backend for spoken delivery. Plain language routing can incur an API charge even if the selected action is blocked or the search itself runs on Codex.
+
+The first routing request excludes the current image and Local Vision text. For a visual answer Type T checks the sharing decision and permissions before a second request. Send + screen approves the selected preview. A local-only decision withholds screen data and can show the local description when Local Vision is running. The question itself still goes to the chat model. Use Blocked to disable sharing or Ask first to review automatic captures.
+
 ## Data and checks
 
 Review microphone, capture and action permissions before use. Depending on the selected features, audio, screen content and conversation context can go to external services and incur usage charges. Local history, settings, downloaded models and media are excluded from Git.

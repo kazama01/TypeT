@@ -7,8 +7,14 @@ from urllib.parse import urlsplit
 MODES=('Keyword only','Ask first','Automatic','Blocked')
 from spoken_requests import extract,WEB_MARK
 CURRENT=re.compile(r"^(?:what|when|who|which|how|is|are|has|have|show me|tell me|check)\b.*\b(?:latest|today|right now|currently|current|weather|this week|yesterday)\b",re.I)
+REFUSAL=re.compile(
+    r"\b(?:no|not|never|without|avoid|stop|don['â€™]?t|won['â€™]t)\s+"
+    r"(?:(?:please|ever|just|actually|really|want you to|use|using|a|the)\s+)*"
+    r"(?:/web|search(?:ing)?|web|internet|online|brows(?:e|ing)|googl(?:e|ing)|look(?:ing)? (?:it |this |that )?up)\b",re.I)
+
 def query(text,mode):
     text=text.strip()
+    if REFUSAL.search(text):return None
     body=extract(text,WEB_MARK)
     if body is not None:return body
     if mode in ('Ask first','Automatic') and CURRENT.search(text):return text

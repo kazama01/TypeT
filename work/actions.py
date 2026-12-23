@@ -1,4 +1,4 @@
-"""Explicit Type T desktop commands. Only parse the current user input."""
+"""Validate desktop intents and execute local operations."""
 import ctypes as ct
 from contextlib import contextmanager,ExitStack
 from ctypes import wintypes as w
@@ -81,19 +81,6 @@ def screen_opt_out(message):
     return bool(re.search(rf'\b{refusal} (?:(?!but |because |why )\w+ ){{0,8}}(?:{transfer}|{destination})\b',words)
                 or re.search(rf'\b(?:{transfer}|{destination}(?: processing)?) (?:is |are )?(?:forbidden|prohibited|not allowed|disabled|off limits)\b',words))
 
-RULES=[
- ('handoff',r'(?:ask|tell) sky ?dive to (.{1,900})'),
- ('save',r'(?:take|save|capture|grab) (?:a |the )?(?:screen ?shot|screen capture)(?: of (?:my |the )?screen)?|screenshot'),
- ('look',r'(?:look at|analy[sz]e|check|read|see) (?:my |the )?screen(?: and (.+))?'),
- ('copy',r'copy (?:that|it|(?:the |your )?(?:last |previous )?(?:reply|answer|response))(?: to (?:my |the )?clipboard)?'),
- ('volume',r'turn (up|down) (?:the |my )?volume|(?:turn )?(?:the |my )?volume (up|down)|(raise|lower) (?:the |my )?volume'),
- ('open',r'(?:open|launch|start) (.{1,72})'),
- ('find',r'(?:search (?:my )?files for|find (?:my |the )?files? (?:named |called )?)(.{1,120})'),
- ('find',r'(?:search|find) (?:my )?files'),
- ('click',r'click (?:that button|this button|here|there|at (?:the |my )?(?:pointer|cursor))'),
- ('type',r'type (?:in|into) notepad[,: ] *(.{1,500})'),
- ('note',r'(?:add|save|take) a note[,: ] *(.{1,500})'),
-]
 APPS={
  'skydive':'Skydive',
  'rider':r'JetBrains Rider(?: [\d.]+)?','unity hub':'Unity Hub','notepad':'Notepad',
@@ -104,67 +91,57 @@ APPS={
 ALIASES={'sky dive':'skydive','jetbrains rider':'rider','google chrome':'chrome','microsoft edge':'edge','file explorer':'explorer',
          'visual studio code':'vs code','vs code':'vs code','vscode':'vs code','unity':'unity hub'}
 
-def parse(message):
-    line=message.strip()
-    line=re.sub(r'^(?:(?:hey[, ]+)?type ?t[, ]+)?(?:(?:can|could|would|will) you )?(?:please[, ]+)?','',line,flags=re.I)
-    for action,pattern in RULES:
-        text=line if action in ('note','type','handoff') else re.sub(r'(?:[, ]+please)?[?.!]*$','',line,flags=re.I)
-        m=re.fullmatch(pattern,text,re.I)
-        if not m:continue
-        arg=next((v.strip() for v in m.groups() if v),'')
-        if action=='open':
-            arg=ALIASES.get(arg.lower(),arg.lower())
-            if arg not in APPS:return None
-        if action=='volume':arg='up' if arg.lower() in ('up','raise') else 'down'
-        return action,arg
-    return None
+LIMITS={'find':120,'type':500,'note':500,'handoff':900}
+ROUTES=('astra','web')
+NO_ARGUMENT=('save','copy','click',*ROUTES)
 
-def paraphrase(name,value,original):
-    """Require the action and its payload to come from the current request."""
-    payload=re.escape(value)
-    if name in ('type','note','handoff'):
-        # Match command wording flexibly but never rewrite the user's text.
-        payload='(?-i:'+payload+')'
-    if name=='open':
-        payload='(?:'+'|'.join(re.escape(k) for k in [value,*[k for k,v in ALIASES.items() if v==value]])+')'
-    patterns={
-        'open':r'(?:i (?:want|need) to (?:work on|edit|write) [\w ]{1,48},\s*)?(?:bring up|start up|open up|pull up|launch|open) '+payload,
-        'save':r'(?:grab(?:bing)?|take|save|capture|remember) (?:a |an )?(?:picture of my (?:desktop|screen)|screen ?shot|this (?:moment|screen) as a (?:picture|screenshot))',
-        'copy':r'(?:put|copy) (?:your |the )?(?:previous |last )?(?:answer|reply|response) (?:on|to|in) (?:my |the )?clipboard',
-        'click':r'(?:press|activate|click) (?:what i.m pointing at|(?:the )?(?:button|control) (?:under (?:my |the )?(?:pointer|cursor)|my cursor is hovering over))',
-        'volume':(r'(?:(?:the )?(?:sound|volume) is too loud[.,] (?:could you )?(?:lower|decrease) it|(?:lower|decrease) (?:the )?volume)(?: a bit)?'
-                  if value=='down' else r'(?:raise|increase) (?:the )?volume(?: a bit)?'),
-        'find':r'(?:(?:locate|look for|find) (?:a file (?:called|named) )?'+payload+
-               r'|(?:somewhere on this pc )?there is a file called '+payload+r'\. locate it)',
-        'note':r'(?:jot (?:this |it )?down|make a note|write this down)(?: for me)?[:,]?\s+'+payload,
-        'type':r'(?:put|enter|write) (?:the words )?'+payload+r' (?:in|into) notepad',
-        'handoff':r'(?:pass|send) (?:this )?(?:over )?to sky ?dive:\s*'+payload,
-    }
-    return re.fullmatch(r'(?:(?:can|could|would) you (?:mind )?)?(?:please )?'+patterns[name]+
-                        r'(?: for me(?: to keep)?)?(?: please)?[?.!]*',original.strip(),re.I)
-
-def interpret(args,original):
-    """Accept known operations with data arguments, never a command line."""
-    name=args.get('action')
-    arg=args.get('argument')
-    if not isinstance(arg,str) or any(ord(c)<32 for c in arg):raise ValueError('Invalid argument')
-    arg=arg.strip()
-    def checked(value):
-        operation=(name,value)
-        requested=parse(original)
-        if requested==operation:return operation,False
-        if requested or not paraphrase(name,value,original):
-            raise ValueError('Command does not match the current request')
-        return operation,True
-    if name in ('save','copy','click'):return checked('')
+def operation(name,arg):
+    """Validate data, never a command line. Both entry points use these limits."""
+    if not isinstance(name,str) or not isinstance(arg,str) or (arg and not arg.isprintable()):
+        raise ValueError('Invalid operation')
+    if name in NO_ARGUMENT and not arg:return name,''
     if name=='open':
         key=ALIASES.get(arg.casefold(),arg.casefold())
-        if key in APPS:return checked(key)
-    if name=='volume' and arg in ('up','down'):return checked(arg)
-    limits={'find':120,'type':500,'note':500,'handoff':900}
-    if name in limits and len(arg)<=limits[name] and (arg or name=='find'):
-        return checked(arg)
+        if key in APPS:return name,key
+    if name=='volume' and arg in ('up','down'):return name,arg
+    if name in LIMITS and len(arg)<=LIMITS[name] and (arg.strip() or name=='find'):
+        return name,arg
     raise ValueError('Unknown or unsupported desktop operation')
+
+def shortcut(text):
+    """Explicit slash commands let the user keep literal payloads off the chat API."""
+    fields=text.strip().split(maxsplit=1)
+    if not fields or not fields[0].startswith('/'):return None
+    name=fields[0][1:].casefold()
+    if name not in (*ACTIONS,'handoff',*ROUTES):return None
+    arg=fields[1] if len(fields)>1 else ''
+    if name in ROUTES:return name,arg
+    if name=='look' and not arg:return name,''
+    return operation(name,arg)
+
+def interpret(args,original):
+    """Bind a single proposal to this turn without parsing its sentence structure."""
+    if not isinstance(args,dict) or set(args)!={'action','argument','evidence','intent'}:
+        raise ValueError('Invalid command proposal')
+    evidence=args['evidence']
+    if (args['intent'] not in ('direct','implied') or not isinstance(evidence,str)
+            or not evidence.strip() or evidence not in original):
+        raise ValueError('Missing current instruction')
+    name,arg=operation(args['action'],args['argument'])
+    if name in LIMITS and arg not in original:raise ValueError('Changed payload')
+    if name=='open':
+        names=[arg,*[alias for alias,key in ALIASES.items() if key==arg]]
+        if not any(re.search(r'(?<!\w)'+re.escape(key)+r'(?!\w)',original,re.I) for key in names):
+            raise ValueError('Unrequested app')
+    if name in ('astra','handoff'):
+        target=r'\bastra\b' if name=='astra' else r'\bsky\s?dive\b'
+        if not re.search(target,original,re.I):raise ValueError('Missing named destination')
+    if name in ROUTES:
+        return (name,arg),args['intent']=='implied'
+    # A negative or conditional instruction cannot authorize automatic side effects.
+    if re.search(r"\b(?:never|avoid|not|unless|instead of|do not|if|without)\b|n['’]t\b",original,re.I):
+        return (name,arg),True
+    return (name,arg),args['intent']=='implied'
 
 def folder(name):
     key=r'Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'

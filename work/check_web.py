@@ -27,14 +27,14 @@ try:
     assert 'blocked' in status['text']
     save_preferences(replace(prefs,web_mode='Ask first'))
     with patch.object(messagebox,'askyesno',return_value=False):
-        send_query('Search online for a test')
+        send_query('/web a test')
         assert 'cancelled' in status['text']
     save_preferences(replace(prefs,web_mode='Keyword only'))
     with patch.object(web_lookup,'run',side_effect=PermissionError):
         send_query('/web test');wait_search()
         assert 'failed' in route_info.get()
     before=spending.summary()
-    send_query('Search online for the official Unity editor download archive.')
+    send_query('/web the official Unity editor download archive.')
     assert astra_pending and not busy
     pet.entryvar.set('still typing');wait_search()
     print(route_info.get(),en['text'],web_sources[:1],flush=True)

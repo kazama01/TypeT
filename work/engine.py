@@ -288,13 +288,14 @@ def reply(data,image=None,on_text=None):
     allow_screen=bool(data.get('allow_screen') and not analysis and image is None)
     if data.get('commands') or allow_screen:
         prompt+='Choose a supported function for requested tasks. The app applies permissions.\n'
+        prompt+='Web mode: '+data.get('web_mode','Keyword only')+'. Pending screen context: '+data.get('pending_screen','none')+'.\n'
     else:prompt+='Do not invoke tools.\n'
     prompt+=json.dumps(dict(local_screen=None if analysis else data.get("local_screen"),older_matches=data.get("recalled",[]),recent=data.get("history",[])[-6:],current=text,findings=analysis),ensure_ascii=False)
     commands=bool(data.get('commands') and image is None and not analysis)
     parts,route=routing.deliver(cli,prompt,image,data.get("fast",False),allow_screen=allow_screen,
                                 commands=commands,screen_allowed=screen_allowed)
     if commands and route=='Command requested':return {'command':parts}
-    if parts is None and allow_screen:return {'request_screen':True}
+    if allow_screen and route=='Screen requested':return {'request_screen':parts}
     answer=render_reply(parts,on_text)
     answer['route']=('Astra → ' if analysis else '')+route
     answer['findings']=analysis

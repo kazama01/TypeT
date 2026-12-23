@@ -19,7 +19,9 @@ import web_lookup
 assert web_lookup.query('What changed? Search online.',prefs.web_mode)=='What changed?'
 assert web_lookup.query('I need help. Can you search online for Unity docs?',prefs.web_mode)=='I need help. Unity docs?'
 assert web_lookup.query("Don't search online.",prefs.web_mode) is None
-pet.entryvar.set('Can you use Astra?');pet.send_text();pump()
+for refusal in ('Do not search online.',"Don't search the web.",'No web search.','Without browsing.'):
+    assert web_lookup.query('What is the latest Unity version? '+refusal,'Automatic') is None
+pet.entryvar.set('/astra');pet.send_text();pump()
 assert astra_next and not astra_pending and pet.route.winfo_ismapped()
 cancel_astra();assert not astra_next
 parts=[dict(ja='こんにちは。',en='Hello.',delivery='calm')]
@@ -29,7 +31,12 @@ def handler(req):
     if 'tools' in body:
         assert body['tool_choice']=='required' and not body['parallel_tool_calls']
         assert {t['name'] for t in body['tools']}=={'request_current_screen','request_command','speak_reply'}
-        return httpx.Response(200,json=dict(id='resp_test',object='response',created_at=1,status='completed',model=routing.LUNA,output=[dict(type='function_call',call_id='call_test',name='speak_reply',arguments=json.dumps(dict(parts=parts)))]))
+        text=json.loads(body['input'][0]['content'][0]['text'].splitlines()[-1])['current']
+        name,args='speak_reply',dict(parts=parts)
+        if text in ('Use Astra','Hey Astra, question','Search the web for its release date.'):
+            action='astra' if 'Astra' in text else 'web'
+            name,args='request_command',dict(action=action,argument='',intent='direct',evidence=text)
+        return httpx.Response(200,json=dict(id='resp_test',object='response',created_at=1,status='completed',model=routing.LUNA,output=[dict(type='function_call',call_id='call_test',name=name,arguments=json.dumps(args))]))
     assert body['text']['format']['strict']
     return httpx.Response(200,json=dict(id='resp_test',object='response',created_at=1,status='completed',model=routing.LUNA,output=[dict(type='message',id='msg_test',role='assistant',status='completed',content=[dict(type='output_text',text=json.dumps(dict(parts=parts)),annotations=[])])]))
 routing.configured_key=lambda:'test-only'
@@ -40,7 +47,7 @@ def fake(cli,data,image):
     assert gate.wait(15)
     return 'notes'
 routing.investigate=fake
-pet.entryvar.set('Use Astra');pet.send_text()
+pet.entryvar.set('Use Astra');pet.send_text();idle()
 pet.entryvar.set('question');pet.send_text()
 assert not astra_next and 'Working' in route_info.get()
 assert astra_pending and not busy and not field.get()
@@ -52,11 +59,32 @@ assert not astra_pending and field.get()=='draft' and astra_notes=='notes'
 assert 'Astra' in route_info.get() and 'Luna API' in route_info.get()
 assert len(memory.turns(memory.chat))==2
 stop();gate.clear()
-pet.entryvar.set('Hey Astra, question');pet.send_text()
+pet.entryvar.set('Hey Astra, question');pet.send_text();idle()
 old=memory.chat;reset();gate.set();pump(1.5)
 assert not astra_pending and not astra_notes and not speech
 assert len(memory.turns(old))==3 and not memory.turns(memory.chat)
 assert Memory(memory.path).chat==memory.chat
+from unittest.mock import patch
+with patch.object(engine,'reply') as reply:
+    pet.entryvar.set("What's the latest? Don't search online.")
+    submit(requested_route='web')
+    assert not astra_pending and not reply.called
+from PIL import Image
+with patch.object(routing,'deliver') as decide,patch.object(engine,'reply') as answer:
+    preview(Image.new('RGB',(20,20)))
+    field.delete(0,'end');field.insert(0,'/astra read this image')
+    decide.return_value=(dict(processing='local_only',allow_upload=False),'Screen requested')
+    submit();idle()
+    assert not astra_pending and shot and not answer.called
+    assert decide.call_args.kwargs['context_check'] and decide.call_args.args[2] is None
+    decide.return_value=(dict(processing='cloud',allow_upload=True),'Screen requested')
+    answer.return_value=dict(en='Hello',ja='こんにちは',audio=Path('47-0.wav').read_bytes())
+    submit();idle()
+    deadline=time.monotonic()+8
+    while astra_pending and time.monotonic()<deadline:pump(.1)
+    assert not astra_pending and not shot and not field.get() and answer.call_count==1
+    assert answer.call_args.args[0]['astra'] and answer.call_args.args[1]
+    stop()
 print('Pass: mocked Luna API, background voice, draft preserved, isolated history')
 from dataclasses import replace
 from unittest.mock import patch
@@ -71,15 +99,15 @@ with patch.object(web_lookup,'run',return_value=(parts,[],1)) as search, \
     search.assert_called_once_with(engine.cli,'Search the web for '+expected,routing.LUNA)
     search.reset_mock()
     reset();pump()
-    pet.entryvar.set(followup);pet.send_text()
+    pet.entryvar.set(followup);pet.send_text();idle()
     assert not astra_pending and 'Include the name' in status['text']
     memory.save(memory.chat,'Unrelated private turn',parts[0])
     memory.save(memory.chat,topic,parts[0])
-    pet.entryvar.set(followup);pet.send_text()
+    pet.entryvar.set(followup);pet.send_text();idle()
     assert ask.call_args.args[1].endswith('\n\n'+expected)
     search.assert_not_called()
     ask.return_value=True
-    pet.entryvar.set(followup);pet.send_text()
+    pet.entryvar.set(followup);pet.send_text();idle()
     deadline=time.monotonic()+8
     while astra_pending and time.monotonic()<deadline:pump(.1)
     assert not astra_pending

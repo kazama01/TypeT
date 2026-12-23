@@ -510,10 +510,38 @@ try:
     with Image.open(next(directory.iterdir())) as png:
         assert png.format=='PNG'
         png.verify()
-    engine.reply=Mock(return_value=dict(audio=Path('47-0.wav').read_bytes(),ja='はい。',en='Test'))
+    with patch.object(engine,'reply') as decide:
+        for choice in (dict(processing='local_only',allow_upload=False),dict(processing='clarify',allow_upload=False),
+                       dict(processing='cloud',allow_upload=False),True):
+            decide.return_value=dict(request_screen=choice)
+            submit();idle()
+            assert shot and decide.call_count==1 and len(decide.call_args.args)==1
+            assert decide.call_args.args[0]['local_screen'] is None
+            decide.reset_mock()
+    engine.reply=Mock(side_effect=[dict(request_screen=dict(processing='cloud',allow_upload=True)),
+                                   dict(audio=Path('47-0.wav').read_bytes(),ja='はい。',en='Test')])
     submit();idle()
     assert engine.reply.call_args.args[1] and not engine.reply.call_args.args[0]['local_screen']
     assert shot is None and live is not None
+    engine.reply.side_effect=None
+    engine.reply.return_value=dict(audio=Path('47-0.wav').read_bytes(),ja='はい。',en='Test')
+    stop()
+    field.insert(0,'What does this say?')
+    with patch.object(messagebox,'askyesno',return_value=True):
+        original_refresh=refresh_scene
+        refresh_scene=lambda token:None
+        scene=('synthetic OCR',time.monotonic())
+        requests=[]
+        def answer(data,on_text):
+            requests.append(data.copy())
+            if data['allow_screen']:return dict(request_screen=dict(processing='cloud_text',allow_upload=True))
+            return engine.reply.return_value
+        engine.reply.side_effect=answer
+        submit();idle()
+        assert len(requests)==2 and requests[0]['local_screen'] is None
+        assert requests[1]['local_screen']=='synthetic OCR' and not requests[1]['commands']
+        engine.reply.side_effect=None
+        refresh_scene=original_refresh
     stop();end_live()
     field.insert(0,'private draft')
     with patch.object(action_ui.messagebox,'askyesno',return_value=True),patch.object(action_ui,'capture_size',side_effect=ValueError()):
@@ -551,7 +579,8 @@ try:
         opened[0].destroy()
     pet.menu.invoke('Save screenshot');pump(.6);idle()
     assert len(list(base.rglob('*.png')))==2
-    def request(data,**kw):return dict(command=dict(action='save',argument=''))
+    def request(data,**kw):
+        return dict(command=dict(action='save',argument='',intent='implied',evidence='Remember this moment'))
     engine.reply=request
     with patch.object(action_ui.messagebox,'askyesno',return_value=True) as ask:
         pet.entryvar.set('Remember this moment as a picture');pet.send_text();idle()

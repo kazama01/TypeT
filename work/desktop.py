@@ -1,3 +1,4 @@
+import json
 import tkinter as tk
 import sqlite3
 import routing
@@ -156,7 +157,7 @@ def costs(event=None):
             info+=f'\nLast API call  ·  {mode}  ·  {last[2]} in / {last[3]} out'
     searches=spending.web_calls()
     if searches is not None:
-        info+=f'\n\nCodex web searches · {searches[1]} today · {searches[0]} total\nChatGPT subscription · $0 API charges'
+        info+=f'\n\nCodex web searches · {searches[1]} today · {searches[0]} total\nCodex handles search. Natural-language routing can use the API.\nType /web to skip chat routing.'
     messagebox.showinfo('Type T · Estimated API spend',info+
         '\n\nGPT-6 Luna · USD per million tokens\nStandard   $0.10 input   $0.01 cached   $0.50 output'
         '\nFast   $0.20 input   $0.02 cached   $1.00 output'
@@ -292,7 +293,7 @@ def read_scene(event=None):
     win=tk.Toplevel(app);win.transient(app);win.title('Local vision  ·  '+vision_mode.get())
     win.configure(bg=bg);win.resizable(False,False)
     caption=label(win,'',11);caption.pack(padx=18,pady=16)
-    label(win,'This text accompanies your next message.\nClose this window to continue.',9,clay).pack(padx=12,pady=6)
+    label(win,'Shared only for approved screen questions.\nClose this window to continue.',9,clay).pack(padx=12,pady=6)
     button(win,'Close',win.destroy).pack(pady=10)
     win.update_idletasks()
     # The caption must remain empty until Windows protects this exact window.
@@ -698,7 +699,7 @@ def show_history():
     refresh()
 
 def submit(direct_image=None,requested_route=None,*,screen_question=None,on_screen_success=None,screen_allowed=None):
-    global astra_pending,astra_next,pending_label,idle_context
+    global astra_next,idle_context
     if busy:return
     ident=None
     if memory:
@@ -715,25 +716,38 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             if attached or requested_route:
                 update('Previous chat deleted · New chat started. Review your request.');return
     restart_idle()
+    submitted=field.get()
+    request_text=submitted if screen_question is None else screen_question
+    text=request_text.strip()
+    use_astra=False
+    query=None
     if direct_image is None and not requested_route:
-        command=actions.parse(field.get())
-        if shot is not None and command and command[0]=='look':
-            command=None  # Send the preview already approved with Send + screen.
-        if command:
-            try:action_ui.dispatch(globals(),command)
-            except (OSError,tk.TclError,ValueError):update('Desktop command failed. Check the target and try again.')
-            return
-    request_text=field.get() if screen_question is None else screen_question
-    # Also cover attached previews, local vision summaries and natural-language
-    # requests before routing can strip words or ask the model for an action.
+        try:shortcut=actions.shortcut(text)
+        except ValueError:
+            update('Invalid shortcut · See Settings → Permissions');return
+        if shortcut:
+            kind,arg=shortcut
+            if kind not in actions.ROUTES:
+                try:action_ui.dispatch(globals(),shortcut)
+                except (OSError,tk.TclError,ValueError):update('Desktop command failed. Check the target and try again.')
+                return
+            requested_route=kind
+            text=arg
+    elif requested_route=='astra':
+        # Only strip a spoken marker AFTER the model chose the route.
+        _,text=routing.command(text)
+    elif requested_route=='web':
+        extracted=web_lookup.query(text,'Keyword only')
+        if extracted is not None:text=extracted
     if (shot is not None or direct_image is not None or live is not None or
             'screen' in request_text.casefold() or 'desktop' in request_text.casefold()):
         if actions.screen_opt_out(request_text):
             update(actions.SCREEN_SKIPPED);return
-    use_astra,text=routing.command(request_text)
-    query=web_lookup.query(text,prefs.web_mode) if direct_image is None else None
     if requested_route=='astra':use_astra=True
-    if requested_route=='web':query=text
+    if requested_route=='web':
+        if web_lookup.REFUSAL.search(request_text):
+            update('Web search skipped as requested.');return
+        query=text
     web=query is not None
     if web:
         if prefs.web_mode=='Blocked':
@@ -755,10 +769,14 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
     if (use_astra or web) and astra_pending:
         status.config(text=pending_label+' is already working. Regular chat is available.');return
     # Show the exact proposed query before sharing anything from local history.
-    if web and (prefs.web_mode=='Ask first' or text!=query):
+    route_epoch=chat_epoch
+    search_mode=prefs.web_mode
+    if web and (search_mode=='Ask first' or text!=query):
         owner=pet.chat if globals().get('pet') and pet.active else app
         if not messagebox.askyesno('Type T · Search with Codex','Search online using your ChatGPT subscription?\n\n'+text,parent=owner,default='no'):
             update('Web search cancelled · Nothing sent');return
+        if chat_epoch!=route_epoch or field.get()!=submitted or prefs.web_mode!=search_mode or shot is not None:
+            update('Search cancelled · Request changed');return
     if use_astra and not text:
         astra_next=True
         if screen_question is None:field.delete(0,'end')
@@ -773,15 +791,18 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
     if not text:return
     if shot is not None and prefs.permissions.get('look','Blocked')=='Blocked':
         update('Screen upload blocked · Save locally with Ctrl+Shift+S');return
+    # Never use an image or OCR to decide which action the user requested.
+    # Send + screen approves this particular preview, subject to privacy intent.
+    pending_preview=shot
+    pending_live=live
+    pending_context=shot is not None or live is not None
+    if direct_image is None and pending_context and len(text)>900:
+        update('Please shorten the screen question to 900 characters.');return
+    check_context=use_astra and not web and direct_image is None and pending_context
     started=time.monotonic()
-    stop();image=shot if direct_image is None else direct_image
-    summary=None
-    if live is not None and image is None and not web:
-        refresh_scene(live)
-        current=scene
-        if not current and use_astra:
-            update('Still reading locally. Press Send when the view is ready.');return
-        if current:summary=current[0]
+    stop()
+    image=direct_image
+    grants=permission_generation.copy()
     try:
         if memory:context=memory.context(text,ident,include_history=not web)
         else:context={} if web else dict(history=history[-6:])
@@ -789,35 +810,35 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         update('Chat deleted · Nothing sent. Review your request and try again.');return
     except sqlite3.Error:
         update('Could not read history. Check local storage.');return
-    data=dict(text=text[:900],astra=use_astra,web=web,local_screen=summary,fast=fast.get(),**context)
-    if image is not None:
-        if screen_allowed is None:
-            # Send + screen is an explicit approval of the attached preview.
-            generation=action_ui.generation(globals(),('look',))
-            screen_allowed=lambda:action_ui.authorized(globals(),generation,('look',),True)
-        data['_screen_allowed']=screen_allowed
-    data['commands']=not background_turn and image is None and len(text)<=900
-    data['allow_screen']=(not background_turn and image is None and len(text)<=900
-                          and prefs.permissions.get('look') in ('Automatic','Ask first'))
+    data=dict(text=text[:900],astra=use_astra,web=web,local_screen=None,fast=fast.get(),**context)
+    if image is not None:data['_screen_allowed']=screen_allowed
+    selecting=not background_turn and image is None and len(text)<=900
+    data['commands']=selecting
+    data['allow_screen']=selecting
+    data['web_mode']=prefs.web_mode
+    if (selecting or check_context) and pending_context:
+        data['pending_screen']='attached preview' if shot is not None else 'local vision text available'
     if idle_context and not web and time.monotonic()-idle_context[0]<300:
         data['history']=[*data.get('history',[]),dict(reply=idle_context[1],en=idle_context[2])]
     idle_context=None
     save_failed=threading.Event()
     heard.config(text='You  ·  '+text[:65]+('…' if len(text)>65 else ''))
-    if background_turn:
+    def start_background():
+        global astra_next,astra_pending,pending_label
         astra_next=False
         astra_pending=True
         pending_label=task_label
         route_info.set(task_label+'  ·  Working in the background')
-        if screen_question is None:field.delete(0,'end')
         preview(None)
+        if screen_question is None:field.delete(0,'end')
         update(task_label+' is working · You can keep chatting')
-    else:
+        threading.Thread(target=background,daemon=True).start()
+        acknowledge('web' if web else 'astra')
+    if not background_turn:
         if not astra_pending:
             if image is not None:route_info.set(f'Screen image · {image.width} × {image.height}')
-            elif summary:route_info.set('Local vision · Text summary only')
             else:route_info.set('')
-        update('Using local description…' if summary else ('Looking at your screenshot…' if image else 'Thinking…'),True)
+        update('Looking at your screenshot…' if image else 'Thinking…',True)
     def captions_ready(a):
         en.config(text=a['en'],font=('Segoe UI',10 if len(a['en'])>100 else 12,'bold'))
         ja.config(text=a['ja'])
@@ -833,27 +854,76 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         if image is None:return engine.reply(data,on_text=notify)
         with tempfile.TemporaryDirectory(prefix='TypeT-') as tmp:
             f=Path(tmp)/'screen.png';image.save(f,compress_level=1);return engine.reply(data,f,on_text=notify)
-    def done(a):
-        global audio,speech_track,phrase_captions,last_reply
+    def handle_intent(a):
+        nonlocal image,screen_allowed
+        if epoch!=chat_epoch:return
+        if (field.get()!=submitted or permission_generation!=grants or prefs.web_mode!=search_mode
+                or shot is not pending_preview or live is not pending_live):
+            update('Command cancelled · Request or permissions changed');return
+        preflight=check_context and 'request_screen' in a and not data.get('_screen_allowed')
+        if len(a)!=1 or not (data['commands'] or preflight):
+            update('Unexpected command skipped.');return
         if 'command' in a:
-            if not data['commands'] or epoch!=chat_epoch:
-                update('Command skipped.');return
-            request=a['command']
-            if request.get('action') in ('astra','web'):
-                update('Routing your question…')
-                submit(requested_route=request['action']);return
             try:
-                operation,confirm=actions.interpret(request,text)
-                action_ui.dispatch(globals(),operation,confirm=confirm)
+                operation,confirm=actions.interpret(a['command'],text)
+                kind,arg=operation
+                if kind in actions.ROUTES:
+                    if confirm:
+                        update('Please explicitly request Astra or a web search.');return
+                    update('Routing your question…')
+                    submit(requested_route=kind)
+                else:action_ui.dispatch(globals(),operation,confirm=confirm)
             except (ValueError,TypeError,tk.TclError,OSError):
-                update('Unsupported command · See Settings → Permissions')
+                update('Unsupported command · Please clarify the action and target.')
             return
-        if a.get('request_screen'):
-            if not data['allow_screen'] or epoch!=chat_epoch:
-                update('Screen request skipped.');return
+        try:mode=routing.screen_processing(a['request_screen'])
+        except ValueError:mode='clarify'
+        if mode=='local_only':
+            update(actions.SCREEN_SKIPPED)
+            if pending_live is not None and pending_preview is None:read_scene()
+            return
+        if mode=='not_needed' and check_context and pending_preview is None:
+            start_background();return
+        if mode not in ('cloud','cloud_text') or (mode=='cloud_text' and (pending_preview is not None or pending_live is None)):
+            update('May I send screen data to GPT? Please clarify. Nothing shared.');return
+        if prefs.permissions.get('look') not in ('Automatic','Ask first'):
+            update('Screen upload blocked · Settings → Permissions');return
+        if pending_preview is None and mode=='cloud':
+            if check_context:
+                update('Attach a preview to share an image with Astra.');return
             try:action_ui.dispatch(globals(),('look',text))
             except (OSError,tk.TclError,ValueError):update('Screen capture unavailable.')
             return
+        generation=action_ui.generation(globals(),('look',))
+        def approved():
+            return (action_ui.authorized(globals(),generation,('look',),True)
+                    and (pending_preview is not None or live is pending_live))
+        if pending_preview is not None:
+            image=pending_preview
+            route_info.set(f'Screen image · {image.width} × {image.height}')
+        else:
+            refresh_scene(pending_live)
+            if not scene:
+                update('Still reading locally. Press Send when the view is ready.');return
+            description=scene[0]
+            if prefs.permissions['look']=='Ask first':
+                owner=pet.chat if globals().get('pet') and pet.active else app
+                if not messagebox.askyesno('Type T · Local Vision','Share the current screen description and OCR text with GPT?',parent=owner,default='no'):
+                    update('Cancelled · No screen data sent');return
+            if not approved() or field.get()!=submitted or shot is not None:
+                update('Screen request cancelled.');return
+            data['local_screen']=description
+            route_info.set('Local vision · Text summary only')
+        screen_allowed=data['_screen_allowed']=approved
+        data['commands']=data['allow_screen']=False
+        if check_context:
+            start_background();return
+        update('Reading screen context…',True)
+        worker(generate,done,'Screen request failed.')
+    def done(a):
+        global audio,speech_track,phrase_captions,last_reply
+        if 'command' in a or 'request_screen' in a:
+            handle_intent(a);return
         last_reply=a['en']
         phrase_captions=a.get('captions',[])
         speech_track=a.get('speech_track')
@@ -893,7 +963,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         astra_notes=a.get('findings','')
         web_sources[:]=a.get('sources',[])
         if web:
-            route_info.set(f'Codex Web · $0 API · Sources ({len(web_sources)})')
+            route_info.set(f'Codex Web · Sources ({len(web_sources)})')
             footer.config(text='/web  ·  '+mic_hint+'  ·  VOICEVOX:ナースロボ＿タイプＴ',cursor='')
         else:
             route_info.set(a.get('route','Astra')+'  ·  View notes')
@@ -913,9 +983,14 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             try:memory.save(ident,data['text'],a)
             except sqlite3.Error:save_failed.set()
         events.put((arrive,a))
-    if background_turn:
-        threading.Thread(target=background,daemon=True).start()
-        acknowledge('web' if web else 'astra')
+    if check_context:
+        def check_sharing():
+            prompt=json.dumps(dict(current=request_text,pending_screen=data['pending_screen']),ensure_ascii=False)
+            decision,_=routing.deliver(engine.cli,prompt,None,data['fast'],allow_screen=True,context_check=True)
+            return dict(request_screen=decision)
+        update('Checking screen sharing…',True)
+        worker(check_sharing,done,'Screen request failed.')
+    elif background_turn:start_background()
     else:worker(generate,done,'Reply failed. Check your connection and sign-in.')
 def replace_acronym(event=None):
     if busy or not status['text'].startswith('Did you mean VSR'):return
