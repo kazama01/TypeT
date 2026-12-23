@@ -115,6 +115,7 @@ def verify_editor():
 verify_editor()
 verify_click_guards()
 actions.window_info=Mock(return_value=(1,2,3,'Test window',((1,2),50000,'button','Test')))
+actions.native_window=Mock(return_value=actions.window_info.return_value[:4])
 actions.click=Mock(return_value=True)
 def mock_provider(operation,args,deadline,allowed,begin):
     if operation=='inspect':return actions.window_info(*args)
@@ -229,7 +230,28 @@ try:
     copied.reset_mock()
     run('Copy that to my clipboard')
     run('Turn down the volume');actions.volume.assert_called_once_with('down')
-    run('Click that button');idle();assert actions.click.called
+    # The helper returns JSON arrays. A covering window can expose a button
+    # with the very same title and UIA identity at the same coordinates.
+    original_target=list(actions.window_info.return_value)
+    with patch.object(actions,'native_window',return_value=None),patch.object(actions,'window_info') as inspect:
+        run('Click that button');idle()
+        inspect.assert_not_called()
+        assert 'cancelled' in status['text']
+    snapshots=[]
+    def covered_before_inspection(point):
+        snapshots.append((point,actions.native_window.call_count))
+        actions.native_window.return_value=(8,9,*original_target[2:4])
+        return [*actions.native_window.return_value,original_target[4]]
+    with patch.object(actions,'native_window',return_value=tuple(original_target[:4])), \
+         patch.object(actions,'window_info',side_effect=covered_before_inspection) as inspect:
+        run('Click that button');idle()
+        inspect.assert_called_once()
+        assert snapshots==[(inspect.call_args.args[0],1)]
+        actions.native_window.assert_called_once_with(snapshots[0][0])
+        assert 'cancelled' in status['text']
+    actions.click.assert_not_called()
+    with patch.object(actions,'window_info',return_value=original_target):
+        run('Click that button');idle();assert actions.click.called
     workers=[]
     beats=[]
     def slow(result):

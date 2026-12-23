@@ -220,6 +220,13 @@ def _open_note(path):
     except BaseException:
         _winapi.CloseHandle(handle)
         raise
+    # OPEN_REPARSE_POINT does not cover hard links. Check the same exclusive
+    # handle that will be used for appending and any short-write rollback.
+    try:
+        if os.fstat(fd).st_nlink!=1:raise OSError('Expected a single link to Notes.txt')
+    except BaseException:
+        os.close(fd)
+        raise
     return os.fdopen(fd,'ab',buffering=0)
 
 _note_writer=threading.Lock()

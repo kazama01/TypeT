@@ -123,8 +123,13 @@ def _uia_call(operation,args,deadline,allowed,begin):
 def _dispatch_click(g,ask,finish):
     root=g['app']
     point=root.winfo_pointerxy()
+    # Pin the window now, before the asynchronous UIA lookup can see a
+    # different control covering the same coordinates.
+    native=actions.native_window(point)
     epoch=generation(g,('click',))
     update=g['update']
+    if not native:
+        update('Could not verify the window under the pointer. Click cancelled.');return
     def valid(confirmed):
         return authorized(g,epoch,('click',),confirmed)
     def bounded(operation,args,done,confirmed=False):
@@ -196,6 +201,8 @@ def _dispatch_click(g,ask,finish):
         confirm=ask or g['prefs'].permissions.get('click')=='Ask first'
         if not target or not valid(confirm):
             update('Could not verify the control under the pointer. Click cancelled.');return
+        if tuple(target[:4])!=native:
+            update('Target changed · Click cancelled');return
         if confirm:
             pet=g.get('pet')
             owner=pet.chat if pet and pet.active else root

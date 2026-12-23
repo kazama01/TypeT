@@ -117,6 +117,14 @@ try:
         assert attempts==[folder_path,folder_path.parent] and result.is_file()
         result.unlink()
         assert list(outside.iterdir())==[note] and note.read_text()=='original'
+    # A hard link looks like a regular file, even in a pinned directory.
+    notes.hardlink_to(note)
+    try:
+        try:actions.append_note('private')
+        except OSError:pass
+        else:raise AssertionError('Hard-linked note accepted')
+        assert note.read_bytes()==notes.read_bytes()==b'original'
+    finally:notes.unlink()
     seed=b'complete\r\n'
     notes.write_bytes(seed)
     actual_note=actions._open_note
