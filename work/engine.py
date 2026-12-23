@@ -9,6 +9,7 @@ from faster_whisper import WhisperModel
 p=Path('voicevox_core')
 s=Synthesizer(Onnxruntime.load_once(filename=str(next(p.rglob('*.dll')).resolve())),OpenJtalk(str(next(p.rglob('sys.dic')).parent)),acceleration_mode="CPU",cpu_num_threads=2)
 with VoiceModelFile.open(str(next(p.rglob('11.vvm')))) as m: s.load_voice_model(m)
+speech_lock=threading.Lock()
 whisper=None
 speech_name=None
 def select_speech(name):
@@ -21,11 +22,11 @@ def select_speech(name):
     else:raise ValueError('Unknown speech model')
     if not (folder/'model.bin').is_file():raise FileNotFoundError(name)
     model=WhisperModel(str(folder),device='cpu',compute_type='int8',cpu_threads=4,local_files_only=True)
-    whisper,speech_name=model,name
+    with speech_lock:whisper,speech_name=model,name
 
 VSR_VARIANT=re.compile(r'(?<!\w)(?:[pb][. -]*s[. -]*[lr]|v[. -]*s[. -]*l|the s[. -]*r|fierce art)(?!\w)',re.I)
 def recognize(buf,prefs):
-    source=speech_name
+    with speech_lock:model,source=whisper,speech_name
     if prefs.cloud_voice:
         try:
             key=routing.configured_key()
@@ -57,11 +58,11 @@ def recognize(buf,prefs):
             if isinstance(text,str) and text.strip():return text.strip(),'GPT-Transcribe'
             source='Local fallback · No cloud speech detected'
         buf.seek(0)
-    return transcribe(buf,prefs.vocabulary),source
-def transcribe(buf,vocabulary):
+    return transcribe(buf,prefs.vocabulary,model),source
+def transcribe(buf,vocabulary,model):
     hints=[word.strip() for word in vocabulary.split(',') if word.strip()]
     prompt=', '.join(hints).rstrip('.')+'.' if hints else None
-    segments,_=whisper.transcribe(buf,language='en',beam_size=1,without_timestamps=True,
+    segments,_=model.transcribe(buf,language='en',beam_size=1,without_timestamps=True,
         vad_filter=True,temperature=0,initial_prompt=prompt)
     text=' '.join(x.text.strip() for x in segments).strip()
     return re.sub(r'(?<!\w)v[. -]*s[. -]*r(?!\w)','VSR',text,flags=re.I)

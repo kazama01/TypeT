@@ -1,6 +1,6 @@
 from pathlib import Path
 exec(Path('check_preferences.py').read_text(encoding='utf8').split('try:\n    w=preferences')[0])
-from unittest.mock import Mock,patch
+from unittest.mock import ANY,Mock,patch
 from PIL import Image
 base=Path(scratch.name)
 actions.folder=lambda name:base/name
@@ -96,6 +96,8 @@ def verify_editor():
         assert actions.insert(target,'sample') is False
         user.SendMessageTimeoutW.assert_not_called()
         user.IsChild.return_value=True
+        assert actions.insert(target,'sample',lambda:False) is False
+        user.SendMessageTimeoutW.assert_not_called()
         user.SendMessageTimeoutW.return_value=0
         assert actions.insert(target,'sample') is None
         user.SendMessageTimeoutW.assert_called_once()
@@ -146,7 +148,7 @@ try:
             assert messagebox.askyesno.call_count==len(actions.ACTIONS)
             assert not actions.launch.called and not actions.volume.called and not actions.click.called
             assert not root.clipboard_clear.called and not action_ui.ImageGrab.grab.called and not sent
-    def slow_failure(name):
+    def slow_failure(name,allowed):
         time.sleep(.45)
         raise FileNotFoundError(name)
     with patch.object(actions,'launch',side_effect=slow_failure):
@@ -174,7 +176,7 @@ try:
             assert not actions.launch.called
     run('Take a screenshot');pump(.55);idle()
     assert len(list(base.rglob('*.png')))==1 and not sent and not field.get()
-    run('Open Skydive');idle();actions.launch.assert_called_once_with('skydive')
+    run('Open Skydive');idle();actions.launch.assert_called_once_with('skydive',ANY)
     run('Copy that to my clipboard');root.clipboard_append.assert_called_once_with('Sample reply')
     for operation in ('clipboard_clear','clipboard_append'):
         with patch.object(root,operation,side_effect=tk.TclError('busy')):
@@ -223,8 +225,27 @@ try:
             run('Click that button');idle()
             assert started.is_set() and field['state']=='normal'
             assert ('outcome unknown' if phase=='invoke' else 'cancelled') in status['text']
+            for _ in range(3):
+                run('Click that button')
+                assert not busy and 'still running' in status['text']
             update('New status');gate.set();pump(.4)
             assert status['text']=='New status' and len(attempts)==int(phase=='invoke')
+    original=prefs
+    def change_mode(key,mode):
+        global prefs
+        prefs=replace(original,permissions={**original.permissions,key:mode})
+    def before_invoke(p,t,confirmed,begin):
+        started.set();gate.wait(3)
+        if begin():attempts.append(True)
+        return False
+    gate.clear();started.clear();attempts.clear()
+    with patch.object(actions,'click',before_invoke):
+        run('Click that button');pump(.4)
+        assert started.is_set()
+        change_mode('click','Ask first')
+        gate.set();idle()
+        assert not attempts and 'cancelled' in status['text']
+    prefs=original
     run('Add a note hello');idle();assert (base/'Documents'/'Type T'/'Notes.txt').read_text().strip()=='hello'
     with patch.object(actions,'append_note',side_effect=PermissionError()):
         run('Add a note retry later');idle()
@@ -280,12 +301,17 @@ try:
                 result.destroy()
     pet.show();pump()
     run('Type in Notepad hello');escape();assert not actions.insert.called
+    run('Type in Notepad hello')
+    change_mode('type','Blocked');idle()
+    assert not actions.insert.called and 'cancelled' in status['text'] and typing_timer is None
+    prefs=original
     workers.clear();beats.clear()
     completed=[]
     def find_editor():
         workers.append(threading.get_ident())
         return (1,2)
-    def slow_insert(target,text):
+    def slow_insert(target,text,allowed):
+        assert allowed()
         assert target==(1,2) and text=='hello'
         workers.append(threading.get_ident())
         time.sleep(1)
@@ -321,6 +347,18 @@ try:
         assert [win.attributes('-alpha') for win in windows]==opacity
         update('New status');gate.set();pump(.35)
         assert not sent and status['text']=='New status'
+    for kind,request,mode in [('look','Look at my screen','Blocked'),('save','Take a screenshot','Ask first'),
+                              ('look','Look at my screen',None)]:
+        gate.clear();started.clear()
+        with patch.object(action_ui.ImageGrab,'grab',stalled),patch.object(actions,'save_image') as save:
+            run(request);pump(.4)
+            assert started.is_set() and busy
+            if mode:change_mode(kind,mode)
+            else:chat_epoch+=1
+            gate.set();idle()
+            assert 'cancelled' in status['text'] and not sent and not save.called
+            assert [win.attributes('-alpha') for win in windows]==opacity
+        prefs=original
     run('Look at my screen and open Rider');pump(.55);idle()
     assert sent==[('open Rider',(120,80))] and actions.launch.call_count==1
     assert not field.get()
@@ -332,12 +370,27 @@ try:
     save_preferences(replace(prefs,permissions=actions.defaults()))
     messagebox.askyesno.return_value=True
     run('Ask Skydive to check the layout');idle()
-    actions.launch.assert_called_with('skydive')
+    actions.launch.assert_called_with('skydive',ANY)
     root.clipboard_append.assert_called_with('check the layout')
     assert actions.launch.call_count==2 and len(sent)==1
     task='Ask Skydive to keep this task for retry'
     root.clipboard_clear.reset_mock()
     root.clipboard_append.reset_mock()
+    def delayed_launch(name,allowed):
+        started.set();gate.wait(3)
+        return 'Skydive'
+    with patch.object(actions,'launch',delayed_launch):
+        for revoke in ('copy','open',None):
+            prefs=original
+            gate.clear();started.clear()
+            run(task);assert started.is_set()
+            if revoke:change_mode(revoke,'Blocked')
+            else:chat_epoch+=1
+            gate.set();idle()
+            assert 'cancelled' in status['text']
+            root.clipboard_clear.assert_not_called()
+            root.clipboard_append.assert_not_called()
+    save_preferences(replace(prefs,permissions=actions.defaults()))
     actions.launch.side_effect=FileNotFoundError()
     run(task);idle()
     assert 'Could not open Skydive' in status['text']

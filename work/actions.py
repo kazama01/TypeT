@@ -109,7 +109,7 @@ def folder(name):
             return Path(os.path.expandvars(winreg.QueryValueEx(k,value)[0]))
     except OSError:return Path.home()/name
 
-def save_image(image):
+def save_image(image,allowed=None):
     directory=folder('Pictures')/'Type T'
     directory.mkdir(parents=True,exist_ok=True)
     path=directory/datetime.datetime.now().strftime('Screen %Y-%m-%d %H-%M-%S-%f.png')
@@ -119,6 +119,7 @@ def save_image(image):
             temporary=Path(f.name)
             image.save(f,'PNG')
         # Windows rename is atomic and refuses to overwrite an existing capture.
+        if allowed is not None and not allowed():return None
         temporary.rename(path)
         temporary=None
     finally:
@@ -171,7 +172,7 @@ def trusted_app(name,app):
                 app.get('AppID')==rf'{{6D809377-6AF0-444B-8957-A3773F02200E}}\JetBrains\{title}\bin\rider64.exe')
     return app.get('AppID') in APP_IDS[name]
 
-def launch(name):
+def launch(name,allowed=None):
     # Never substitute user text into PowerShell or execute a user-supplied path.
     script='[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress'
     system=Path(os.environ['SystemRoot'])
@@ -182,6 +183,7 @@ def launch(name):
     matches=[a for a in apps if trusted_app(name,a)]
     if len(matches)!=1:raise FileNotFoundError()
     app=matches[0]
+    if allowed is not None and not allowed():return None
     subprocess.Popen([str(system/'explorer.exe'),'shell:AppsFolder\\'+app['AppID']],env=child_env())
     return app['Name']
 
@@ -303,10 +305,11 @@ def notepad_target():
             return info.active,info.focus,owner.value
     return None
 
-def insert(target,text):
+def insert(target,text,allowed=None):
     if not target or notepad_target()!=target:return False
     value=ct.create_unicode_buffer(text)
     result=ct.c_size_t()
     # A timed-out editor can still apply EM_REPLACESEL. Never retry.
+    if allowed is not None and not allowed():return False
     if user.SendMessageTimeoutW(target[1],0xC2,1,ct.addressof(value),2,1000,ct.byref(result)):return True
     return None

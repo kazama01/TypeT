@@ -51,13 +51,26 @@ def verify_cloud():
             api.create=lambda **kwargs:SimpleNamespace(usage=result.usage,**missing)
             text,source=engine.recognize(buf,cloud)
             assert text=='local' and 'Local fallback' in source and buf.tell()==0
-            local.assert_called_with(buf,cloud.vocabulary)
+            local.assert_called_with(buf,cloud.vocabulary,engine.whisper)
         for exc,reason in ((TypeError(),'settings'),(TimeoutError(),'temporarily')):
             def failed(*,model,file,timeout,prompt=None):raise exc
             api.create=failed
             text,source=engine.recognize(buf,cloud)
             assert text=='local' and reason in source
-            local.assert_called_with(buf,cloud.vocabulary)
+            local.assert_called_with(buf,cloud.vocabulary,engine.whisper)
+    def fake_model(name):
+        return SimpleNamespace(transcribe=lambda *a,**kw:([SimpleNamespace(text=name)],None))
+    first,second=fake_model('first'),fake_model('second')
+    def switch_during_request(**kwargs):
+        engine.select_speech('base.en')
+        raise TimeoutError()
+    with patch.object(engine,'whisper',first),patch.object(engine,'speech_name','small.en'), \
+         patch.object(engine,'WhisperModel',return_value=second), \
+         patch.object(routing,'configured_key',return_value='test'),patch.object(routing,'api_client') as client:
+        client.return_value.audio.transcriptions.create=switch_during_request
+        recognized,source=engine.recognize(buf,cloud)
+        assert recognized=='first' and 'Local fallback' in source
+        assert engine.recognize(buf,replace(cloud,cloud_voice=False))==('second','base.en')
 try:
     verify_cloud()
     print('Starting model',engine.speech_name)

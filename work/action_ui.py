@@ -9,6 +9,12 @@ from local_vision import capture_size
 
 CAPTURE_SECONDS=8
 CLICK_SECONDS=5
+_uia_slot=threading.Lock()
+
+def authorized(g,epoch,required,confirmed):
+    permissions=g['prefs'].permissions
+    allowed=('Automatic','Ask first') if confirmed else ('Automatic',)
+    return g['chat_epoch']==epoch and all(permissions.get(k) in allowed for k in required)
 
 def capture_hidden(g,windows,scale,ready,delay=250):
     """Hide and restore windows on Tk. Only the worker touches screenshot pixels."""
@@ -56,9 +62,9 @@ def _dispatch_click(g,ask,finish):
     point=root.winfo_pointerxy()
     epoch=g['chat_epoch']
     update=g['update']
-    def valid():
-        return g['chat_epoch']==epoch and g['prefs'].permissions.get('click') in ('Ask first','Automatic')
-    def bounded(operation,done):
+    def valid(confirmed):
+        return authorized(g,epoch,('click',),confirmed)
+    def bounded(operation,done,confirmed=False):
         # A UI Automation provider may block indefinitely. Never wait for it
         # on Tk, or allow a late lookup to authorize a fresh invocation.
         lock=threading.Lock()
@@ -68,7 +74,7 @@ def _dispatch_click(g,ask,finish):
         def begin():
             nonlocal invoking
             with lock:
-                if not pending or time.monotonic()>=deadline or not valid():return False
+                if not pending or time.monotonic()>=deadline or not valid(confirmed):return False
                 invoking=True
                 return True
         def settle(result,expired=False):
@@ -84,22 +90,30 @@ def _dispatch_click(g,ask,finish):
         def task():
             try:result=operation(begin)
             except Exception:result=None if invoking else False
+            finally:_uia_slot.release()
             g['events'].put((settle,result))
+        # A timed-out provider may still own its COM apartment. Retain the
+        # slot until it actually exits, even when Tk has retired its result.
+        if not _uia_slot.acquire(blocking=False):
+            update('Previous control request still running · Click cancelled')
+            return
         timer=root.after(round(CLICK_SECONDS*1000),settle,None,True)
         try:threading.Thread(target=task,daemon=True).start()
-        except RuntimeError:settle(False)
+        except RuntimeError:
+            _uia_slot.release()
+            settle(False)
     def complete(sent):
         if sent is None:update('Click outcome unknown · Check the target before retrying.')
         elif sent:finish('Click sent')
         else:update('Target changed · Click cancelled')
     def perform(target,confirmed):
-        if not valid():
+        if not valid(confirmed):
             update('Click cancelled');return
-        bounded(lambda begin:_uia_call(actions.click,point,target,confirmed,begin),complete)
+        bounded(lambda begin:_uia_call(actions.click,point,target,confirmed,begin),complete,confirmed)
     def inspected(target):
-        if not target or not valid():
+        confirm=ask or g['prefs'].permissions.get('click')=='Ask first'
+        if not target or not valid(confirm):
             update('Could not verify the control under the pointer. Click cancelled.');return
-        confirm=ask or g['prefs'].permissions['click']=='Ask first'
         if confirm:
             pet=g.get('pet')
             owner=pet.chat if pet and pet.active else root
@@ -123,6 +137,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         update('App unavailable · See Settings → Permissions → Command examples')
         return
     required=('open','copy') if kind=='handoff' else (kind,)
+    epoch=g['chat_epoch']
     modes=[g['prefs'].permissions.get(k,'Blocked') for k in required]
     mode=max(modes,key=actions.LEVELS.index)
     label='Skydive handoff' if kind=='handoff' else actions.ACTIONS[kind][0]
@@ -152,9 +167,14 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
     ask=confirm or mode=='Ask first'
     if kind!='click' and ask and not messagebox.askyesno('Type T · '+label,prompt,parent=owner,default='no'):
         update('Cancelled · Nothing sent');return
+    def allowed():
+        return authorized(g,epoch,required,ask)
+    def cancelled():
+        update('Command cancelled · Chat or permissions changed')
+    if kind!='click' and not allowed():cancelled();return
     submitted=field.get()
     def clear_submitted():
-        if not preserve_draft and field.get()==submitted:
+        if g['chat_epoch']==epoch and not preserve_draft and field.get()==submitted:
             state=field['state']
             field.config(state='normal')
             field.delete(0,'end')
@@ -167,12 +187,16 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         if not g['astra_pending'] and not g['astra_next']:g['route_info'].set(text)
     if kind in ('save','look'):
         def save_png(im):
-            g['worker'](lambda:actions.save_image(im),lambda p:finish('Saved · Pictures / Type T / '+p.name),'Could not save screenshot.',cue='work')
+            def saved(path):
+                if path is None:cancelled()
+                else:finish('Saved · Pictures / Type T / '+path.name)
+            g['worker'](lambda:actions.save_image(im,allowed) if allowed() else None,saved,'Could not save screenshot.',cue='work')
         if kind=='save' and g['shot'] is not None:
             save_png(g['shot']);return
         update('Capturing the primary screen…',True)
         windows=[pet.chat,pet.pet] if floating else [root]
         def captured(im):
+            if not allowed():cancelled();return
             if kind=='save':
                 save_png(im)
             else:
@@ -182,15 +206,16 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         capture_hidden(g,windows,g['prefs'].manual_scale if kind=='look' else None,captured)
     elif kind=='handoff':
         update('Opening Skydive…',True)
-        def prepared(_):
+        def prepared(name):
+            if name is None or not allowed():cancelled();return
             try:
                 root.clipboard_clear();root.clipboard_append(arg)
                 finish('Task copied · Paste into Skydive with Ctrl+V')
             except tk.TclError:update('Could not copy the task.')
-        g['worker'](lambda:actions.launch('skydive'),prepared,'Could not open Skydive.',cue='work')
+        g['worker'](lambda:actions.launch('skydive',allowed),prepared,'Could not open Skydive.',cue='work')
     elif kind=='open':
         update('Opening '+arg+'…',True)
-        g['worker'](lambda:actions.launch(arg),lambda name:finish('Launch requested · '+name),'Could not open '+arg+'.',cue='work')
+        g['worker'](lambda:actions.launch(arg,allowed),lambda name:cancelled() if name is None else finish('Launch requested · '+name),'Could not open '+arg+'.',cue='work')
     elif kind=='volume':
         actions.volume(arg)
         finish('Volume '+arg)
@@ -254,12 +279,17 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         _dispatch_click(g,ask,finish)
     elif kind=='type':
         def insert_text():
-            return actions.insert(actions.notepad_target(),arg)
+            return actions.insert(actions.notepad_target(),arg,allowed)
         def inserted(sent):
             if sent is None:update('Edit outcome unknown · Check Notepad before retrying.')
             elif sent:finish('Text sent to Notepad')
+            elif not allowed():cancelled()
             else:update('No active Notepad editor · Cancelled')
         def countdown(n):
+            if not allowed():
+                g['typing_timer']=None
+                cancelled()
+                return
             if n:
                 update(f'Focus Notepad · Inserting in {n} s · Esc cancels here',True)
                 g['typing_timer']=root.after(1000,countdown,n-1)
