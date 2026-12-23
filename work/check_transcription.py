@@ -29,7 +29,7 @@ def verify_cloud():
     result=SimpleNamespace(text='Unity',usage=SimpleNamespace(seconds=1))
     with patch.object(routing,'configured_key',return_value='test'), \
          patch.object(routing,'transcription_client') as client, \
-         patch.object(routing.spending,'summary',return_value=None), \
+         patch.object(routing.spending,'log_audio'), \
          patch.object(engine,'transcribe',return_value='local') as local:
         api=client.return_value.__aenter__.return_value.audio.transcriptions
         api.create=create_autospec(unwrap(AsyncTranscriptions.create),return_value=result).__get__(api,AsyncTranscriptions)

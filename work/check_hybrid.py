@@ -58,4 +58,36 @@ assert not astra_pending and not astra_notes and not speech
 assert len(memory.turns(old))==3 and not memory.turns(memory.chat)
 assert Memory(memory.path).chat==memory.chat
 print('Pass: mocked Luna API, background voice, draft preserved, isolated history')
+from dataclasses import replace
+from unittest.mock import patch
+prefs=replace(prefs,web_mode='Automatic')
+followup='Search the web for its release date.'
+topic='Tell me about Unity 6.'
+expected="Unity 6's release date."
+recent=[dict(user='Unrelated private turn'),dict(user=topic,en='Private reply')]
+with patch.object(web_lookup,'run',return_value=(parts,[],1)) as search, \
+     patch.object(routing.spending,'web_calls'),patch.object(messagebox,'askyesno',return_value=False) as ask:
+    engine.reply(dict(text=followup,history=recent,web=True))
+    search.assert_called_once_with(engine.cli,'Search the web for '+expected,routing.LUNA)
+    search.reset_mock()
+    reset();pump()
+    pet.entryvar.set(followup);pet.send_text()
+    assert not astra_pending and 'Include the name' in status['text']
+    memory.save(memory.chat,'Unrelated private turn',parts[0])
+    memory.save(memory.chat,topic,parts[0])
+    pet.entryvar.set(followup);pet.send_text()
+    assert ask.call_args.args[1].endswith('\n\n'+expected)
+    search.assert_not_called()
+    ask.return_value=True
+    pet.entryvar.set(followup);pet.send_text()
+    deadline=time.monotonic()+8
+    while astra_pending and time.monotonic()<deadline:pump(.1)
+    assert not astra_pending
+    search.assert_called_once_with(engine.cli,expected,routing.LUNA)
+    assert web_lookup.standalone('Unity news',recent)=='Unity news'
+    assert web_lookup.standalone('What time is it in Tokyo?',recent)=='What time is it in Tokyo?'
+    assert web_lookup.standalone('Unity and its price',recent)=='Unity and its price'
+    assert web_lookup.standalone('How much does it cost?',recent)=='How much does Unity 6 cost?'
+    assert web_lookup.standalone('its price',[dict(user='Compare Unity and Unreal')]) is None
+    assert web_lookup.standalone('its price',[dict(user='My password is hidden')]) is None
 close()

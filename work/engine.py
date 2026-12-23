@@ -102,9 +102,7 @@ class CloudRequest:
             self.check()
             result=await create(model='gpt-transcribe',file=recording,timeout=TRANSCRIPTION_SECONDS,**hints)
             # Delivery can still time out or be revoked during client cleanup.
-            try:
-                stats=routing.spending.summary(audio_seconds=result.usage.seconds)
-                routing.spending.changes.put(stats)
+            try:routing.spending.log_audio(result.usage.seconds)
             except Exception:routing.spending.changes.put(None)
             self.check()
             return result
@@ -193,7 +191,10 @@ def reply(data,image=None,on_text=None):
     routing.check_screen(image,screen_allowed)
     if data.get('web'):
         import web_lookup
-        parts,links,count=web_lookup.run(cli,data['text'],routing.ASTRA if data.get('astra') else routing.LUNA)
+        question=web_lookup.standalone(data['text'],data.get('history',[]))
+        if question is None:
+            return render_reply([dict(ja='何について調べましょうか？',en='What should I look up?',delivery='calm')],on_text)
+        parts,links,count=web_lookup.run(cli,question,routing.ASTRA if data.get('astra') else routing.LUNA)
         routing.spending.web_calls(count)
         answer=render_reply(parts,on_text)
         answer.update(route='Codex Web',sources=links,searches=count)

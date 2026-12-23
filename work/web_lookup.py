@@ -14,6 +14,34 @@ def query(text,mode):
     if mode in ('Ask first','Automatic') and CURRENT.search(text):return text
     return None
 
+# Resolve only a single named topic from the immediately preceding user
+# message. Never append a transcript, assistant answer or recalled memories.
+REFERENCE=re.compile(r"\b(?:[Ii]ts|[Ii]t|(?i:(?:this|that) (?:one|product|app|game|model|version|device)))\b")
+INTRO=re.compile(r"(?:(?:what|when|where|how|much|does|do|is|was|will|can|has|did|should|i|you|"
+                 r"please|find|tell|me|about|check|the|price|cost|of|for|on|release|date|buy)\s+)*",re.I)
+TOPIC=re.compile(r"(?i:(?:(?:can|could) you |please )?(?:tell me about|what is|what's|do you know|explain|i use|i'm using) (?:the )?)?"
+                 r"([A-Z][A-Za-z0-9.+-]*(?: [A-Z0-9][A-Za-z0-9.+-]*){0,4})")
+
+def needs_topic(text):
+    # Keep self-contained questions such as "Unity and its release date"
+    # intact. A direct engine caller may still include the web command.
+    body=extract(text,WEB_MARK) or text
+    match=REFERENCE.search(body)
+    return bool(match and INTRO.fullmatch(body[:match.start()]))
+
+def standalone(text,history):
+    if not needs_topic(text):return text
+    if not history:return None
+    previous=dict(history[-1]).get('user','')
+    match=TOPIC.fullmatch(previous.strip().rstrip('.?!'))
+    if not match:return None
+    topic=match[1]
+    if len(topic)>70 or REFERENCE.search(topic):return None
+    def replace(m):
+        return topic+("'s" if m[0].lower()=='its' else '')
+    result=REFERENCE.sub(replace,text)
+    return result if len(result)<=900 else None
+
 def safe_url(value):
     if not isinstance(value,str) or re.search(r'[\s\\\x00-\x1f]',value):return False
     try:

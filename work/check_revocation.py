@@ -187,9 +187,41 @@ def test_voice_accounting():
         idle()
         assert request.done.wait(1) and field.get()=='local only'
         local.assert_called_once()
+        routing.spending._audio_writes.submit(lambda:None).result(2)
         count,_,_,last=routing.spending.summary()
         assert count==1 and last[1:3]==('gpt-transcribe',3000)
         field.delete(0,'end')
+
+def test_slow_ledger():
+    import io
+    from contextlib import asynccontextmanager
+    entered=threading.Event()
+    release=threading.Event()
+    def blocked(*,audio_seconds):
+        entered.set()
+        assert release.wait(4)
+    async def create(**kwargs):
+        return SimpleNamespace(text='cloud',usage=SimpleNamespace(seconds=2))
+    @asynccontextmanager
+    async def client(key,check):
+        yield SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=create)))
+    cloud=replace(prefs,cloud_voice=True,cloud_vocabulary=False)
+    with patch.object(routing,'configured_key',return_value='test-only'), \
+         patch.object(routing,'transcription_client',client), \
+         patch.object(routing.spending,'summary',side_effect=blocked) as ledger, \
+         patch.object(engine,'TRANSCRIPTION_SECONDS',.35), \
+         patch.object(engine,'transcribe',return_value='local') as local:
+        try:
+            for _ in range(2):
+                assert engine.recognize(io.BytesIO(b'test'),cloud)==('cloud','GPT-Transcribe')
+                assert entered.wait(1) and engine._active_cloud is None
+            assert ledger.call_count==1
+            local.assert_not_called()
+        finally:
+            release.set()
+            routing.spending._audio_writes.submit(lambda:None).result(2)
+        assert ledger.call_count==2
+        ledger.assert_called_with(audio_seconds=2)
 
 def test_voice_deadline():
     global submit
@@ -304,6 +336,7 @@ try:
     test_voice_cancel_in_transport()
     test_voice_executor_deadline()
     test_voice_accounting()
+    test_slow_ledger()
     test_voice_deadline()
     test_images()
     print('PASS: newest model wins, revoked audio, vocabulary and screen requests stayed local')

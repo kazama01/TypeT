@@ -716,9 +716,17 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         if len(query)>900:
             update('Please shorten the search to 900 characters.');return
         text=query
+        if web_lookup.needs_topic(query):
+            try:recent=memory.turns(ident,1) if memory else history[-1:]
+            except sqlite3.Error:
+                update('Could not read history. Check local storage.');return
+            text=web_lookup.standalone(query,recent)
+            if text is None:
+                update('What should I look up? Include the name in your search.');return
     if (use_astra or web) and astra_pending:
         status.config(text=pending_label+' is already working. Regular chat is available.');return
-    if web and prefs.web_mode=='Ask first':
+    # Show the exact proposed query before sharing anything from local history.
+    if web and (prefs.web_mode=='Ask first' or text!=query):
         owner=pet.chat if globals().get('pet') and pet.active else app
         if not messagebox.askyesno('Type T · Search with Codex','Search online using your ChatGPT subscription?\n\n'+text,parent=owner,default='no'):
             update('Web search cancelled · Nothing sent');return
