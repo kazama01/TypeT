@@ -17,7 +17,8 @@ def check_env(call):
     return env
 
 
-with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_API_KEY='dummy'):
+with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_API_KEY='dummy',
+                LLAMA_API_KEY='inherited',LLAMA_ARG_API_KEY_FILE='unused'):
     with patch.object(subprocess,'run',return_value=Mock(returncode=0,stdout=b'ok')) as run:
         assert routing.codex('codex','test',routing.ASTRA)=='ok'
         check_env(run.call_args)
@@ -74,6 +75,10 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
             for call in launch.call_args_list:check_env(call)
             env=check_env(launch.call_args)
             args=launch.call_args.args[0]
+            assert all('LLAMA_API_KEY' not in call.kwargs['env'] for call in launch.call_args_list[:-1])
+            assert 'LLAMA_ARG_API_KEY_FILE' not in env and env['LLAMA_API_KEY']==viewer.key
+            assert os.environ['LLAMA_API_KEY']=='inherited'
+            assert '--api-key' not in args and all(viewer.key not in arg for arg in args)
             assert args[args.index('--device')+1]==('Vulkan0' if intel else 'Vulkan2')
             if intel:assert env['GGML_VK_VISIBLE_DEVICES']=='1'
             launch.return_value.poll.return_value=0

@@ -144,23 +144,37 @@ def save_image(image,allowed=None):
     encoded=io.BytesIO()
     image.save(encoded,'PNG')
     path=directory/datetime.datetime.now().strftime('Screen %Y-%m-%d %H-%M-%S-%f.png')
-    temporary=None
-    try:
-        check_directory(directory)
-        if allowed is not None and not allowed():return None
-        with tempfile.NamedTemporaryFile(dir=directory,delete=False) as f:
-            temporary=Path(f.name)
-            if allowed is not None and not allowed():return None
-            f.write(encoded.getbuffer())
-        # Windows rename is atomic and refuses to overwrite an existing capture.
-        check_directory(directory)
-        with output_commits['save']:
+    check_directory(directory)
+    # The temporary PNG is private too. Keep the whole write, buffered close
+    # and any cancellation cleanup inside the same commit as publication.
+    with output_commits['save']:
+        if 'save' in output_pending or (allowed is not None and not allowed()):return None
+        temporary=None
+        try:
+            with tempfile.NamedTemporaryFile(dir=directory,delete=False) as f:
+                temporary=Path(f.name)
+                if 'save' in output_pending or (allowed is not None and not allowed()):return None
+                data=encoded.getbuffer()
+                if f.write(data)!=len(data):raise OSError('Incomplete screenshot')
+            # Windows rename is atomic and refuses to overwrite an existing capture.
+            check_directory(directory)
             if 'save' in output_pending or (allowed is not None and not allowed()):return None
             temporary.rename(path)
             temporary=None
-    finally:
-        if temporary is not None:temporary.unlink(missing_ok=True)
+        finally:
+            if temporary is not None:temporary.unlink(missing_ok=True)
     return path
+
+def _open_note(path):
+    import _winapi,msvcrt
+    # OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT and no sharing. A rollback
+    # must never truncate text written by another instance.
+    handle=_winapi.CreateFile(str(path),_winapi.GENERIC_WRITE,0,0,4,0x00200000,0)
+    try:fd=msvcrt.open_osfhandle(handle,os.O_BINARY|os.O_APPEND)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
+    return os.fdopen(fd,'ab',buffering=0)
 
 _note_writer=threading.Lock()
 def append_note(text,allowed=None):
@@ -176,9 +190,14 @@ def append_note(text,allowed=None):
         try:
             with output_commits['note']:
                 if 'note' in output_pending or (allowed is not None and not allowed()):return None
-                f=path.open('ab',buffering=0)
+                f=_open_note(path)
                 if 'note' in output_pending or (allowed is not None and not allowed()):return None
-                if f.write(data)!=len(data):raise OSError('Incomplete note')
+                before=f.seek(0,os.SEEK_END)
+                try:
+                    if f.write(data)!=len(data):raise OSError('Incomplete note')
+                except BaseException:
+                    f.truncate(before)
+                    raise
         finally:
             if f is not None:f.close()
     return path

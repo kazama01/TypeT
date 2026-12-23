@@ -85,30 +85,50 @@ try:
             thread=threading.Thread(target=publish)
             thread.start()
             assert waiting.wait(3)
-            if kind=='save':assert list(directory.iterdir())
+            if kind=='save':assert not list(directory.iterdir())
             save_preferences(replace(original,permissions={**original.permissions,kind:'Blocked'}))
             save_preferences(original)
             resume.set();thread.join(3)
     assert results==[None,None] and not list(directory.iterdir())
-    assert not (base/'Documents'/'Type T'/'Notes.txt').exists()
+    notes=base/'Documents'/'Type T'/'Notes.txt'
+    assert not notes.exists()
+    seed=b'complete\r\n'
+    notes.write_bytes(seed)
+    actual_note=actions._open_note
+    def interrupted(path):
+        raw=actual_note(path)
+        def short(data):
+            try:second=actual_note(path)
+            except PermissionError:pass
+            else:
+                second.close()
+                raise AssertionError('Notes opened by a second writer')
+            return raw.write(data[:len(data)//2])
+        writer=Mock(wraps=raw)
+        writer.write.side_effect=short
+        return writer
+    with patch.object(actions,'_open_note',interrupted):
+        try:actions.append_note('retry')
+        except OSError as exc:assert str(exc)=='Incomplete note'
+        else:raise AssertionError('Short write accepted')
+    assert notes.read_bytes()==seed
+    actions.append_note('retry')
+    assert notes.read_bytes()==seed+b'retry\r\n'
+    notes.unlink()
     # A blocked close must not hold the permission lock. Revoke a second
     # note queued behind that close while continuing to pump Tk.
     waiting.clear();resume.clear();results.clear()
     epoch=action_ui.generation(globals(),('note',))
-    actual_open=Path.open
     writes=[]
     class SlowNote:
+        def seek(self,*args):return 0
         def write(self,data):
             writes.append(data)
             return len(data)
         def close(self):
             waiting.set()
             resume.wait(3)
-    def open_note(path,*args,**kw):
-        if path.name!='Notes.txt':return actual_open(path,*args,**kw)
-        assert args==('ab',) and kw=={'buffering':0}
-        return SlowNote()
-    with patch.object(Path,'open',open_note):
+    with patch.object(actions,'_open_note',return_value=SlowNote()):
         first_note=threading.Thread(target=publish)
         second_note=threading.Thread(target=publish)
         first_note.start()
@@ -124,8 +144,7 @@ try:
     save_preferences(original)
     # A blocked open can be cancelled before writing. A committed rename
     # must finish before revocation takes effect, without blocking Tk.
-    def stalled_open(path,*args,**kw):
-        if path.name!='Notes.txt':return actual_open(path,*args,**kw)
+    def stalled_open(path):
         waiting.set();assert resume.wait(3)
         return SlowNote()
     actual_rename=Path.rename
@@ -137,7 +156,7 @@ try:
         waiting.clear();resume.clear();results.clear()
         epoch=action_ui.generation(globals(),(kind,))
         beats=[]
-        with patch.object(Path,'open',stalled_open),patch.object(Path,'rename',stalled_rename):
+        with patch.object(actions,'_open_note',stalled_open),patch.object(Path,'rename',stalled_rename):
             thread=threading.Thread(target=publish)
             thread.start()
             assert waiting.wait(2) and commit.locked()
@@ -153,6 +172,37 @@ try:
             else:
                 assert results[0].is_file() and prefs.permissions['save']=='Blocked'
                 results[0].unlink()
+    save_preferences(original)
+    # Settings must stay responsive, but cannot finish revocation in the
+    # middle of writing (or flushing) an already admitted temporary PNG.
+    kind='save'
+    commit=actions.output_commits[kind]
+    actual_temp=actions.tempfile.NamedTemporaryFile
+    class SlowPNG:
+        def __init__(self,**kwargs):
+            self.file=actual_temp(**kwargs)
+            self.name=self.file.name
+        def __enter__(self):return self
+        def write(self,data):
+            waiting.set()
+            assert resume.wait(3)
+            assert commit.locked() and prefs.permissions['save']!='Blocked'
+            return self.file.write(data)
+        def __exit__(self,*args):
+            self.file.close()
+            assert commit.locked() and prefs.permissions['save']!='Blocked'
+    waiting.clear();resume.clear();results.clear()
+    epoch=action_ui.generation(globals(),('save',))
+    with patch.object(actions.tempfile,'NamedTemporaryFile',SlowPNG):
+        thread=threading.Thread(target=publish)
+        thread.start()
+        assert waiting.wait(2)
+        save_preferences(replace(original,permissions={**original.permissions,'save':'Blocked'}))
+        pump(.1)
+        assert 'save' in actions.output_pending
+        resume.set();thread.join(2)
+    pump(.15)
+    assert results==[None] and prefs.permissions['save']=='Blocked' and not list(directory.iterdir())
     save_preferences(original)
     def check_rename(*args):
         assert commit.locked()

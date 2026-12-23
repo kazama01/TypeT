@@ -248,9 +248,12 @@ class Viewer:
         self.port=port
         if self.stop.is_set():return
         options['creationflags']|=0x4  # CREATE_SUSPENDED
+        # Only the server receives the per-session credential. Keep it out
+        # of process arguments, the parent environment and GPU probes.
+        options['env']=dict(options['env'],LLAMA_API_KEY=self.key)
         self.proc=subprocess.Popen([str(EXE),'-m',MODEL.name,'--mmproj',PROJ.name,'--device',device,
             '--mmproj-device',device,'-ngl','all','--parallel','1','-c','1664',*tuning,'-t','4','-tb','6',
-            '--host','127.0.0.1','--port',str(port),'--api-key',self.key,'--no-webui','--no-warmup',
+            '--host','127.0.0.1','--port',str(port),'--no-webui','--no-warmup',
             '--cache-ram','0','--image-max-tokens','160' if self.intel else '1280'],stdout=log,stderr=log,**options)
         try:self.job=guard_server(self.proc)
         except BaseException:
