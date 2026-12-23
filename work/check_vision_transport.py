@@ -265,6 +265,44 @@ print(child.pid,flush=True)
 time.sleep(30)
 """
 spawn_suspended=local_vision.spawn_guarded
+def check_probe_launch():
+    from concurrent.futures import ThreadPoolExecutor
+    options=dict(env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW)
+    for cancel in (True,False):
+        entered,release,stop=threading.Event(),threading.Event(),threading.Event()
+        children=[]
+        def delayed(command,**kwargs):
+            entered.set()
+            assert release.wait(3)
+            proc=spawn_suspended([sys._base_executable,'-I','-S','-c','pass'],**kwargs)
+            children.append(proc)
+            return proc
+        with patch.object(local_vision,'spawn_guarded',delayed),ThreadPoolExecutor(max_workers=1) as pool:
+            future=pool.submit(probe_devices,stop,options,5 if cancel else .02)
+            try:
+                assert entered.wait(1)
+                if cancel:
+                    stop.set()
+                    assert future.result(1) is None
+                else:assert isinstance(future.exception(1),TimeoutError)
+            finally:release.set()
+            until=time.monotonic()+2
+            while local_vision._probe_launch.locked() and time.monotonic()<until:time.sleep(.01)
+            assert len(children)==1 and children[0].poll() is not None and children[0].stdout.closed
+    def late_exit(command,**kwargs):
+        proc=spawn_suspended([sys._base_executable,'-I','-S','-c','pass'],**kwargs)
+        wait=proc.wait
+        def delayed_wait(timeout):
+            assert timeout<=.08
+            time.sleep(.1)
+            return wait(1)
+        proc.wait=delayed_wait
+        return proc
+    with patch.object(local_vision,'spawn_guarded',late_exit):
+        try:probe_devices(threading.Event(),options,.08)
+        except TimeoutError:pass
+        else:raise AssertionError('Late GPU discovery result accepted')
+check_probe_launch()
 for cancel in (True,False):
     stop=threading.Event()
     probes=[]

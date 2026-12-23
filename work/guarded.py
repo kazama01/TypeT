@@ -2,6 +2,55 @@
 import ctypes as ct
 from ctypes import wintypes as wt
 import subprocess
+import threading,time
+
+def launch_until(create,stop,deadline,slot):
+    """Transfer a suspended child to the caller, or reap it if launch was abandoned."""
+    if stop.is_set():return None
+    if time.monotonic()>=deadline:raise TimeoutError('Worker launch timed out')
+    if not slot.acquire(blocking=False):raise RuntimeError('Previous worker still launching')
+    lock=threading.Lock()
+    ready=threading.Event()
+    abandoned=False
+    result=None
+    def launch():
+        nonlocal result
+        try:
+            try:proc=create()
+            except BaseException as error:
+                result=error
+                return
+            with lock:
+                if not abandoned:
+                    result=proc
+                    return
+            dispose(proc)
+        finally:
+            slot.release()
+            ready.set()
+    try:threading.Thread(target=launch,daemon=True).start()
+    except BaseException:
+        slot.release()
+        raise
+    while not stop.is_set():
+        left=deadline-time.monotonic()
+        if left<=0 or ready.wait(min(.02,left)):break
+    with lock:
+        if stop.is_set() or time.monotonic()>=deadline:abandoned=True
+        elif isinstance(result,BaseException):raise result
+        else:return result
+    if result is not None and not isinstance(result,BaseException):dispose(result)
+    if stop.is_set():return None
+    raise TimeoutError('Worker launch timed out')
+
+def dispose(proc):
+    """Close the kill-on-close job before releasing any pipe or file."""
+    kernel.CloseHandle(proc.job)
+    try:proc.wait(timeout=2)
+    finally:
+        for stream in ('stdin','stdout'):
+            pipe=getattr(proc,stream,None)
+            if pipe is not None:pipe.close()
 
 class JobLimits(ct.Structure):
     _fields_=[('process_time',ct.c_longlong),('job_time',ct.c_longlong),('flags',wt.DWORD),

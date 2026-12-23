@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 root=Path(__file__).resolve().parent
 os.chdir(root)
 from voicevox_core.blocking import Onnxruntime,OpenJtalk,Synthesizer,VoiceModelFile
-from faster_whisper import WhisperModel
+from speech_worker import WhisperModel
 p=Path('voicevox_core')
 s=Synthesizer(Onnxruntime.load_once(filename=str(next(p.rglob('*.dll')).resolve())),OpenJtalk(str(next(p.rglob('sys.dic')).parent)),acceleration_mode="CPU",cpu_num_threads=2)
 with VoiceModelFile.open(str(next(p.rglob('11.vvm')))) as m: s.load_voice_model(m)
@@ -218,7 +218,7 @@ def transcribe(buf,vocabulary,model,token):
     hints=[word.strip() for word in vocabulary.split(',') if word.strip()]
     prompt=', '.join(hints).rstrip('.')+'.' if hints else None
     if token.is_set():return None
-    segments,_=model.transcribe(buf,language='en',beam_size=1,without_timestamps=True,
+    segments,_=model.transcribe(buf,cancel=token,language='en',beam_size=1,without_timestamps=True,
         vad_filter=True,temperature=0,initial_prompt=prompt)
     # Whisper yields lazily. Stop asking for segments as soon as a native
     # decoding step returns, and release its generator on cancellation.

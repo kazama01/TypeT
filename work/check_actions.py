@@ -515,6 +515,18 @@ time.sleep(30)"""
     def slow_search(arg,deadline,allowed):
         started.set();gate.wait(3)
         return [base/'private.txt'],False
+    for expire_first in (False,True):
+        gate.clear();started.clear()
+        with patch.object(actions,'SEARCH_SECONDS',.32),patch.object(actions,'search',slow_search):
+            run('Find files named Notes')
+            assert started.is_set() and busy
+            chat_epoch+=1
+            update('Replacement search busy',True)
+            if expire_first:pump(.4)
+            gate.set();pump(.4)
+            assert status['text']=='Replacement search busy' and busy and str(send['state'])=='disabled'
+            assert not app.grab_current()
+            update('Ready')
     gate.clear();started.clear()
     with patch.object(actions,'search',slow_search):
         run('Find files named Notes')
@@ -640,6 +652,11 @@ time.sleep(30)"""
     with patch.object(action_ui,'capture_hidden') as capture,patch.object(engine,'reply') as cloud, \
          patch.object(messagebox,'askyesno',return_value=True) as prompt:
         for request in ("Look at my screen and don't send it to GPT",
+                        'Look at my screen and process it entirely on my computer',
+                        'Look at my screen and process it on my computer, not remotely',
+                        'Read my screen and analyze it exclusively on this machine',
+                        'Look at my screen and ensure this must not be uploaded',
+                        'Read my screen and avoid any remote processing',
                         "Look at my screen and I don't want the image to go outside my computer",
                         "Look at my screen and I don’t consent to that image going anywhere",
                         "Read my screen and we do not give you permission to pass it along",
@@ -715,6 +732,11 @@ time.sleep(30)"""
         prompt.assert_not_called()
         run('Look at my screen and only describe the desktop wallpaper')
         prompt.assert_called_once()
+        for diagnostic in ('tell me why the server is not responding','explain why the website is not loading',
+                           'explain why my upload is not working'):
+            prompt.reset_mock()
+            run('Look at my screen and '+diagnostic)
+            prompt.assert_called_once()
         capture.assert_not_called()
     prefs=original
     for key,command in [('look','Look at my screen'),('save','Take a screenshot')]:
@@ -762,6 +784,9 @@ time.sleep(30)"""
                 assert 'cancelled' in status['text']
             else:
                 chat_epoch+=1
+                update('Replacement chat')
+                run('Take a screenshot')
+                assert 'still running' in status['text'] and not busy and str(send['state'])=='normal'
                 update('Replacement busy',True)
                 gate.set()
                 deadline=time.monotonic()+2

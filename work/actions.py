@@ -38,7 +38,11 @@ def screen_opt_out(message):
         return True
     device=r'(?:my |this |the |our )?(?:own |local )?(?:pc|computer|device|machine|laptop|desktop|workstation)'
     location=rf'(?:on {device}|local(?: (?:vision|processing|ocr|model))?)'
-    limit=r'(?:only|solely|exclusively|strictly|just)'
+    limit=r'(?:only|solely|exclusively|strictly|entirely|fully|wholly|completely|purely|just)'
+    # A specified processing location is a restriction even without "only".
+    if re.search(rf'\b(?:process|processing|processed|analy[sz]e|analy[sz]ed|run ocr|do (?:it|this)) '
+                 rf'(?:\w+ ){{0,4}}(?:on|within|inside) {device}\b',words):
+        return True
     if re.search(rf'\b(?:{limit} {location}|{location} {limit}|{location} (?:and )?nowhere else|'
                  rf'(?:keep|stays?|remains?) (?:\w+ ){{0,4}}(?:on|inside|within) {device}|'
                  rf'{limit} (?:process|analyze|analyse|run|use|read) (?:\w+ ){{0,4}}on {device})\b',words):
@@ -57,21 +61,21 @@ def screen_opt_out(message):
         return True
     if re.search(r'\b(?:dont|don t|not|never|avoid|without) (?:ever )?(?:look|see|read|access|record|view)\b',words):
         return True
-    # Check both orders, including "no uploads" and "it must not be sent".
-    refusal=re.search(r'\b(?:off|out of|away from|nowhere|no|not|never|nothing|dont|don t|without|avoid|skip|stop|disable|'
-                      r'refuse|refrain|cannot|cant|mustnt|shouldnt|wont|forbid|prohibit)\b',words)
     # Crossing the device boundary can be described without "upload" or
     # "share", e.g. "nothing goes beyond this PC" or "not off my laptop".
     if (re.search(rf'\b(?:outside(?: of)?|beyond|off(?: of)?|out of|away from) {device}\b',words)
             and re.search(r'\b(?:no|not|never|nothing|without|avoid|stop|prevent|keep|forbid|prohibit)\b',words)):
         return True
-    if not refusal:return False
-    return bool(re.search(
-        r'\b(?:send(?:ing)?|sent|uploads?|uploading|uploaded|shar(?:e|ed|ing)|transmit(?:ting|ted)?|'
-        r'forward(?:ing|ed)?|post(?:ing|ed)?|publish(?:ing|ed)?|leaves?|leaving|cloud|on ?line|'
-        r'web|websites?|www|internet|net|public(?:ly)?|third part(?:y|ies)|(?:chat ?)?gpt|open ?ai|api|'
-        r'social media|data centers?|networks?|platforms?|storage|servers?|the wire|'
-        r'captur(?:e|ing)|screenshots?|external|remote)\b',words))
+    # Bind a refusal to the following transfer or destination. A server,
+    # website or upload mentioned before "is not responding" is diagnostic.
+    refusal=r'(?:off|out of|away from|nowhere|no|not|never|nothing|without|avoid|skip|stop|disable|refuse|refrain|cannot|forbid|prohibit|prevent)'
+    transfer=(r'(?:send(?:ing)?|sent|uploads?|uploading|uploaded|shar(?:e|ed|ing)|transmit(?:ting|ted)?|'
+              r'forward(?:ing|ed)?|post(?:ing|ed)?|publish(?:ing|ed)?|leaves?|leaving|captur(?:e|ing)|screenshots?)')
+    destination=(r'(?:cloud|on ?line|web|websites?|www|internet|net|public(?:ly)?|third part(?:y|ies)|'
+                 r'(?:chat ?)?gpt|open ?ai|api|social media|data centers?|networks?|platforms?|storage|'
+                 r'servers?|the wire|external(?:ly)?|remote(?:ly)?)')
+    return bool(re.search(rf'\b{refusal} (?:(?!but |because |why )\w+ ){{0,8}}(?:{transfer}|{destination})\b',words)
+                or re.search(rf'\b(?:{transfer}|{destination}(?: processing)?) (?:is |are )?(?:forbidden|prohibited|not allowed|disabled|off limits)\b',words))
 
 RULES=[
  ('handoff',r'(?:ask|tell) sky ?dive to (.{1,900})'),

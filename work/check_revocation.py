@@ -235,6 +235,40 @@ def test_local_admission():
             assert first.result(2) is None
             assert recognize_once()[0]=='fresh' and model.transcribe.call_count==2
 
+def test_decoder_process():
+    import io,sys,guarded,speech_worker
+    from concurrent.futures import ThreadPoolExecutor
+    marker=Path(scratch.name)/'decoder-started'
+    script="""import sys,time,pathlib
+src=sys.stdin.buffer
+src.readline()
+print('true',flush=True)
+for line in src:
+    marker=pathlib.Path(sys.argv[1])
+    if not marker.exists():
+        marker.touch()
+        time.sleep(60)
+    print('["fresh"]',flush=True)
+"""
+    launch=guarded.spawn
+    def fake(command,**options):
+        return launch([sys._base_executable,'-I','-S','-c',script,str(marker)],**options)
+    local=replace(prefs,cloud_voice=False)
+    with patch.object(guarded,'spawn',fake),ThreadPoolExecutor(max_workers=1) as pool:
+        model=speech_worker.WhisperModel('synthetic')
+        try:
+            with patch.object(engine,'whisper',model):
+                token=threading.Event()
+                proc=model.proc
+                first=pool.submit(engine.recognize,io.BytesIO(b'test'),local,token=token)
+                until=time.monotonic()+3
+                while not marker.exists() and time.monotonic()<until:time.sleep(.01)
+                engine.cancel_transcription(token)
+                assert marker.exists() and first.result(2) is None and proc.poll() is not None
+                assert engine.recognize(io.BytesIO(b'test'),local)[0]=='fresh'
+                assert model.proc is not proc
+        finally:model.close()
+
 def test_voice_executor_deadline():
     import asyncio
     from contextlib import asynccontextmanager
@@ -506,6 +540,7 @@ try:
     test_recording_cancel()
     test_decoder_failure()
     test_local_admission()
+    test_decoder_process()
     test_voice_executor_deadline()
     test_voice_accounting(False)
     test_voice_accounting(True)

@@ -25,6 +25,7 @@
 !/work/companion_motion.py
 !/work/desktop.py
 !/work/engine.py
+!/work/speech_worker.py
 !/work/local_vision.py
 !/work/memory.py
 !/work/mic_control.py

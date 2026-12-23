@@ -5,7 +5,7 @@ from ctypes import wintypes as wt
 import base64,http.client,io,json,re,secrets,socket,subprocess,tempfile,threading,time
 import psutil
 import isolated
-from guarded import kernel,ExtendedLimits,spawn as spawn_guarded,resume as guard_server
+from guarded import kernel,ExtendedLimits,spawn as spawn_guarded,resume as guard_server,launch_until,dispose
 from pathlib import Path
 from PIL import Image
 from typing import NamedTuple
@@ -72,20 +72,38 @@ def changed(a,b):
     return any(x!=y and (i not in b.moving or a.coarse.get(i)!=b.coarse[i])
                for i,(x,y) in enumerate(zip(a.tiles,b.tiles)))
 
+_probe_launch=threading.Lock()
 def probe_devices(stop,options,timeout=15):
     if stop.is_set():return None
+    deadline=time.monotonic()+timeout
+    options=dict(options,creationflags=options.get('creationflags',0)|0x4)
+    def create():
+        # The launcher owns the file until handoff, even after a timeout.
+        output=tempfile.TemporaryFile()
+        try:proc=spawn_guarded([str(EXE),'--list-devices'],stdout=output,**options)
+        except BaseException:
+            output.close()
+            raise
+        proc.stdout=output
+        return proc
+    proc=launch_until(create,stop,deadline,_probe_launch)
+    if proc is None:return None
+    if stop.is_set() or time.monotonic()>=deadline:
+        dispose(proc)
+        if stop.is_set():return None
+        raise TimeoutError('GPU discovery timed out')
     # Wait for the probe PID, not pipe EOF from any descendants it spawns.
-    with tempfile.TemporaryFile() as output:
-        options=dict(options,creationflags=options.get('creationflags',0)|0x4)
-        proc=spawn_guarded([str(EXE),'--list-devices'],stdout=output,**options)
-        deadline=time.monotonic()+timeout
+    with proc.stdout as output:
         job=None
         try:
             job=guard_server(proc,stop)
             while not stop.is_set():
-                if time.monotonic()>=deadline:raise TimeoutError('GPU discovery timed out')
-                try:code=proc.wait(timeout=.1)
+                remaining=deadline-time.monotonic()
+                if remaining<=0:raise TimeoutError('GPU discovery timed out')
+                try:code=proc.wait(timeout=min(.1,remaining))
                 except subprocess.TimeoutExpired:continue
+                if stop.is_set():return None
+                if time.monotonic()>=deadline:raise TimeoutError('GPU discovery timed out')
                 if code:raise RuntimeError('GPU discovery failed')
                 break
         finally:

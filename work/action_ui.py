@@ -26,7 +26,8 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     # All slot transitions happen on Tk. A timed-out worker still owns its
     # slot until its completion event has been consumed.
     if g.get('_capture_pending'):
-        g['update']('Previous capture still running · Try again later.',g['_capture_pending']=='active')
+        owns=g.get('_capture_epoch')==g['chat_epoch']
+        g['update']('Previous capture still running · Try again later.',owns and g['_capture_pending']=='active')
         return
     # Tk deiconify activates windows on Windows. Keep their mapping and Z order
     # intact so switching apps while the worker runs never redirects typing.
@@ -67,6 +68,7 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
                     except tk.TclError:failed=True
         finally:
             g['_capture_pending']='expired' if running else None
+            if not running:g.pop('_capture_epoch',None)
         # The windows and capture slot are shared. The status, input lock and
         # delivery callback belong exclusively to the initiating conversation.
         if g['chat_epoch']!=chat:return
@@ -93,7 +95,9 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     def finished(image):
         nonlocal running
         running=False
-        if timer is None:g['_capture_pending']=None
+        if timer is None:
+            g['_capture_pending']=None
+            g.pop('_capture_epoch',None)
         else:complete(image)
     def start():
         nonlocal running
@@ -115,6 +119,7 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
         g['update']('Screen capture unavailable.')
         return
     g['_cancel_capture']=cancel
+    g['_capture_epoch']=chat
     g['_capture_pending']='active'
     try:
         for window,_ in visible:window.attributes('-alpha',0)
@@ -393,7 +398,10 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
         deadline=time.monotonic()+actions.SEARCH_SECONDS
         def expired():
             nonlocal timer
+            if timer is None:return
             timer=None
+            if g['chat_epoch']!=epoch[0]:return
+            if not allowed():cancelled();return
             update('Search timed out · Try again.')
         def search():
             # Route errors through the same deadline guard as successful results.
@@ -401,10 +409,13 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
             except TimeoutError:return 'Search timed out · Try again.'
             except Exception:return 'Search unavailable.'
         def completed(result):
+            nonlocal timer
             if timer is None:return
             root.after_cancel(timer)
+            timer=None
+            if g['chat_epoch']!=epoch[0]:return
             if not allowed() or result is None:cancelled()
-            elif time.monotonic()>=deadline:expired()
+            elif time.monotonic()>=deadline:update('Search timed out · Try again.')
             elif isinstance(result,str):update(result)
             else:results(result)
         timer=root.after(round(actions.SEARCH_SECONDS*1000),expired)
