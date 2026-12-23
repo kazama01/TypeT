@@ -522,7 +522,7 @@ def capture():
 
 def save_screen(event=None):
     if not busy and not app.grab_current():
-        action_ui.dispatch(globals(),('save',''),preserve_draft=True)
+        action_ui.dispatch(globals(),('save',''),preserve_draft=True,save_preview=True)
     return 'break'
 def restore():
     global audio,chat_epoch,astra_notes,astra_next,last_reply

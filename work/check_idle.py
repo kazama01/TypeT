@@ -41,7 +41,7 @@ try:
     assert [row['user'] for row in memory.turns(memory.chat)]==['A fresh question']
     stop()
     grab=Mock(return_value=Image.new('RGB',(600,400),'gray'))
-    ImageGrab.grab=grab
+    action_ui._grab_image=grab
     with patch.object(messagebox,'askyesno',return_value=False) as confirm:
         pet.entryvar.set('You can see on my screen.');pet.send_text();idle()
         assert confirm.called and not grab.called

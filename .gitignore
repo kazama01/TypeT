@@ -17,6 +17,8 @@
 !/work/action_ui.py
 !/work/actions.py
 !/work/file_search.py
+!/work/isolated.py
+!/work/check_isolated.py
 !/work/audio_duck.py
 !/work/companion_motion.py
 !/work/desktop.py

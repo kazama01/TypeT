@@ -224,7 +224,7 @@ def dialog(g):
         from tkinter import messagebox
         messagebox.showinfo('Type T · Desktop commands',
             '\n'.join('• '+v[2] for v in actions.ACTIONS.values())+
-            '\n\nScreenshots save to Pictures / Type T. Use Ctrl+Shift+S with Type T focused or right-click the pet. Send screen to GPT also applies when Luna recognizes a request for visual help. Automatic uploads a fresh primary-screen image without prompting. '
+            '\n\n“Take a screenshot” captures the current primary screen. Ctrl+Shift+S or the pet menu saves the attached preview if present, otherwise a fresh screenshot. Files go to Pictures / Type T. Send screen to GPT also applies when Luna recognizes a request for visual help. Automatic uploads a fresh primary-screen image without prompting. '
             'Search checks Desktop, Downloads, Documents and Pictures. Notes append to Documents / Type T / Notes.txt.'
             '\n\nPoint at a target before clicking. For typing, focus the Notepad editor during the countdown. '
             'Clicks activate controls that support Windows UI Automation Invoke. Use Ask first for important work.'

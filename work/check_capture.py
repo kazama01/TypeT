@@ -4,7 +4,7 @@ from unittest.mock import Mock,patch
 from PIL import Image
 base=Path(scratch.name)
 actions.folder=lambda name:base/name
-ImageGrab.grab=Mock(return_value=Image.new('RGB',(1280,800),'gray'))
+action_ui._grab_image=Mock(return_value=Image.new('RGB',(1280,800),'gray'))
 sd.play=Mock()
 try:
     pet.settings();pump()
@@ -35,7 +35,7 @@ try:
     app.attributes('-alpha',.85)
     alpha=app.attributes('-alpha')
     delivered=[]
-    with patch.object(ImageGrab,'grab',return_value=Image.new('RGB',(100,100))) as once:
+    with patch.object(action_ui,'_grab_image',return_value=Image.new('RGB',(100,100))) as once:
         update('Capturing',True)
         def request():action_ui.capture_hidden(globals(),[app],None,delivered.append)
         request();app.after(100,request);pump(.6)
@@ -44,7 +44,7 @@ try:
     for fail in (True,False):
         beats=[]
         workers=[]
-        def slow_grab(**kw):
+        def slow_grab(*args,**kw):
             workers.append(threading.get_ident())
             time.sleep(.5)
             if fail:raise OSError('unavailable')
@@ -52,7 +52,7 @@ try:
         def tick():
             if workers:beats.append(app.attributes('-alpha'))
             if busy:app.after(40,tick)
-        with patch.object(ImageGrab,'grab',slow_grab):
+        with patch.object(action_ui,'_grab_image',slow_grab):
             capture();app.after(400,caret.focus_force);tick();idle();pump(.1)
         assert workers and threading.get_ident() not in workers
         assert beats.count(0)>=4 and app.winfo_viewable() and app.attributes('-alpha')==alpha
@@ -146,6 +146,15 @@ try:
     assert str(screen['state'])=='normal'
     screen.invoke();pump(.55)
     assert shot and send['text']=='Send + screen'
+    old=shot
+    fresh=Image.new('RGB',(80,80),'green')
+    with patch.object(action_ui,'_grab_image',return_value=fresh),patch.object(actions,'save_image',return_value=Path('fresh.png')) as saved, \
+         patch.object(action_ui.messagebox,'askyesno',return_value=True) as approve:
+        action_ui.dispatch(globals(),('save',''),confirm=True);idle()
+        assert saved.call_args.args[0] is fresh and shot is old
+        assert 'current primary screen' in approve.call_args.args[1]
+        action_ui.dispatch(globals(),('save',''),confirm=True,save_preview=True);idle()
+        assert saved.call_args.args[0] is old and 'attached preview' in approve.call_args.args[1]
     field.insert(0,'draft text')
     save_screen();idle()
     assert field.get()=='draft text' and len(list(base.rglob('*.png')))==1

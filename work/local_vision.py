@@ -4,6 +4,7 @@ import ctypes as ct
 from ctypes import wintypes as wt
 import base64,http.client,io,json,re,secrets,socket,subprocess,tempfile,threading,time
 import psutil
+import isolated
 from pathlib import Path
 from PIL import Image
 from typing import NamedTuple
@@ -158,6 +159,11 @@ def guard_server(proc):
         kernel.CloseHandle(job)
         raise
 
+guard_helper=guard_server
+
+def socket_owners(peer,local,deadline,stop):
+    return set(isolated.run('owners',[peer,local],deadline,lambda:not stop.is_set()))
+
 class Viewer:
     def __init__(self,stop,intel=False):
         self.intel=intel
@@ -180,8 +186,8 @@ class Viewer:
         try:
             conn.connect()
             local,peer=conn.sock.getsockname(),conn.sock.getpeername()
-            owners={c.pid for c in psutil.net_connections(kind='tcp4')
-                    if c.status==psutil.CONN_ESTABLISHED and c.laddr==peer and c.raddr==local}
+            try:owners=socket_owners(peer,local,min(deadline,verify_by or deadline),self.stop)
+            except TimeoutError as exc:raise OwnershipPending('Verification timed out') from exc
             if not owners:raise OwnershipPending('Cannot verify local vision server yet')
             if owners!={proc.pid} or self.stop.is_set() or proc.poll() is not None:
                 raise RuntimeError('Cannot verify local vision server')

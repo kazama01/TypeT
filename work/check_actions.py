@@ -5,7 +5,7 @@ from PIL import Image
 base=Path(scratch.name)
 actions.folder=lambda name:base/name
 fake=Image.new('RGB',(120,80),'blue')
-action_ui.ImageGrab.grab=Mock(return_value=fake)
+action_ui._grab_image=Mock(return_value=fake)
 actions.discover_app=Mock(side_effect=lambda name:name)
 actions.launch=Mock(side_effect=lambda name,allowed:'Skydive' if allowed() else None)
 actions.volume=Mock()
@@ -108,6 +108,10 @@ verify_editor()
 verify_click_guards()
 actions.window_info=Mock(return_value=(1,2,3,'Test window',((1,2),50000,'button','Test')))
 actions.click=Mock(return_value=True)
+def mock_provider(operation,args,deadline,allowed,begin):
+    if operation=='inspect':return actions.window_info(*args)
+    return actions.click(*args,begin)
+action_ui._uia_call=mock_provider
 actions.insert=Mock(return_value=True)
 actions.notepad_target=Mock(return_value=(1,2))
 root=app
@@ -148,7 +152,7 @@ try:
                 run(v[2]);idle()
             assert messagebox.askyesno.call_count==len(actions.ACTIONS)
             assert not actions.launch.called and not actions.volume.called and not actions.click.called
-            assert not root.clipboard_clear.called and not action_ui.ImageGrab.grab.called and not sent
+            assert not root.clipboard_clear.called and not action_ui._grab_image.called and not sent
     def slow_failure(name):
         time.sleep(.45)
         raise FileNotFoundError(name)
@@ -280,7 +284,7 @@ try:
     assert actions.search('日本')==([sample],False)
     for revoke in (False,True):
         gate.clear();started.clear()
-        with patch.object(actions,'folder',slow_folder),patch.object(actions,'SEARCH_SECONDS',.35),patch.object(actions.subprocess,'run') as child:
+        with patch.object(actions,'folder',slow_folder),patch.object(actions,'SEARCH_SECONDS',.35),patch.object(actions.isolated,'Popen') as child:
             run('Find files named Notes')
             assert started.is_set()
             if revoke:change_mode('find','Blocked')
@@ -291,10 +295,10 @@ try:
             assert not app.grab_current()
         prefs=original
     # Simulate enumeration stuck in a system call, even past the soft deadline.
-    spawn=actions.subprocess.run
+    spawn=actions.isolated.Popen
     def stuck_child(argv,**kwargs):
-        return spawn([*argv[:-1],'-c','import time; time.sleep(30)'],**kwargs)
-    with patch.object(actions,'SEARCH_SECONDS',.25),patch.object(actions.subprocess,'run',stuck_child):
+        return spawn([argv[0],'-I','-S','-c','import time; time.sleep(30)'],**kwargs)
+    with patch.object(actions,'SEARCH_SECONDS',.25),patch.object(actions.isolated,'Popen',stuck_child):
         start=time.monotonic()
         try:actions.search('Notes')
         except TimeoutError:pass
@@ -366,14 +370,23 @@ try:
         uncertain.assert_called_once()
     gate=threading.Event()
     started=threading.Event()
-    def stalled(**kwargs):
+    def stalled(*args,**kwargs):
         started.set()
         gate.wait(4)
         return fake
     pet.show_chat();pump()
     windows=[pet.chat,pet.pet]
     opacity=[win.attributes('-alpha') for win in windows]
-    with patch.object(action_ui,'CAPTURE_SECONDS',.85),patch.object(action_ui.ImageGrab,'grab',side_effect=stalled) as grab:
+    for key,command in [('look','Look at my screen'),('save','Take a screenshot')]:
+        with patch.object(action_ui,'_grab_image') as grab:
+            run(command)
+            assert busy
+            change_mode(key,'Blocked');idle()
+            grab.assert_not_called()
+            assert not sent and [win.attributes('-alpha') for win in windows]==opacity
+            assert 'cancelled' in status['text']
+        prefs=original
+    with patch.object(action_ui,'CAPTURE_SECONDS',.85),patch.object(action_ui,'_grab_image',side_effect=stalled) as grab:
         run('Look at my screen and open Rider');pump(.4)
         assert busy and started.is_set() and all(win.attributes('-alpha')==0 for win in windows)
         idle()
@@ -389,7 +402,7 @@ try:
     ask_save=replace(original,permissions={**original.permissions,'save':'Ask first'})
     save_preferences(ask_save)
     gate.clear();started.clear()
-    with patch.object(messagebox,'askyesno',return_value=True),patch.object(action_ui.ImageGrab,'grab',stalled),patch.object(actions,'save_image') as save:
+    with patch.object(messagebox,'askyesno',return_value=True),patch.object(action_ui,'_grab_image',stalled),patch.object(actions,'save_image') as save:
         run('Take a screenshot');pump(.4)
         assert started.is_set()
         save_preferences(replace(original,permissions={**original.permissions,'save':'Blocked'}))
@@ -400,7 +413,7 @@ try:
     for kind,request,mode in [('look','Look at my screen','Blocked'),('save','Take a screenshot','Ask first'),
                               ('look','Look at my screen',None)]:
         gate.clear();started.clear()
-        with patch.object(action_ui.ImageGrab,'grab',stalled),patch.object(actions,'save_image') as save:
+        with patch.object(action_ui,'_grab_image',stalled),patch.object(actions,'save_image') as save:
             run(request);pump(.4)
             assert started.is_set() and busy
             if mode:change_mode(kind,mode)

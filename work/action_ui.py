@@ -1,9 +1,8 @@
 """Local command interface shared by pet, full window and microphone."""
 import time,threading
 import tkinter as tk
-import comtypes
+import isolated
 from tkinter import messagebox,simpledialog
-from PIL import ImageGrab
 import actions
 from local_vision import capture_size
 
@@ -19,7 +18,10 @@ def authorized(g,epoch,required,confirmed):
     allowed=('Automatic','Ask first') if confirmed else ('Automatic',)
     return generation(g,required)==epoch and all(permissions.get(k) in allowed for k in required)
 
-def capture_hidden(g,windows,scale,ready,delay=250):
+def _grab_image(deadline,allowed):
+    return isolated.run('capture',[],deadline,allowed,allowed)
+
+def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     """Hide and restore windows on Tk. Only the worker touches screenshot pixels."""
     # All slot transitions happen on Tk. A timed-out worker still owns its
     # slot until its completion event has been consumed.
@@ -35,8 +37,8 @@ def capture_hidden(g,windows,scale,ready,delay=250):
     timer=None
     def grab():
         try:
-            if time.monotonic()>=deadline:return None
-            image=ImageGrab.grab(all_screens=False).convert('RGB')
+            if time.monotonic()>=deadline or not allowed():return None
+            image=_grab_image(deadline,allowed)
             if time.monotonic()>=deadline:return None
             return image if scale is None else capture_size(image,scale)
         except Exception:
@@ -49,6 +51,9 @@ def capture_hidden(g,windows,scale,ready,delay=250):
         for window,alpha in visible:
             if window.winfo_exists():window.attributes('-alpha',alpha)
         g['_capture_pending']='expired' if running else None
+        if not allowed():
+            g['update']('Command cancelled · Chat or permissions changed')
+            return
         if expired or time.monotonic()>=deadline:
             g['update']('Screen capture timed out · Nothing sent.')
             return
@@ -64,7 +69,7 @@ def capture_hidden(g,windows,scale,ready,delay=250):
     def start():
         nonlocal running
         if timer is None:return
-        if time.monotonic()>=deadline:
+        if time.monotonic()>=deadline or not allowed():
             complete(None);return
         def task():
             g['events'].put((finished,grab()))
@@ -78,11 +83,8 @@ def capture_hidden(g,windows,scale,ready,delay=250):
         root.after(delay,start)
     except tk.TclError:complete(None)
 
-def _uia_call(fn,*args):
-    # Both UI Automation lookups run on fresh worker threads, never on Tk.
-    comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
-    try:return fn(*args)
-    finally:comtypes.CoUninitialize()
+def _uia_call(operation,args,deadline,allowed,begin):
+    return isolated.run(operation,args,deadline,allowed,begin)
 
 def _dispatch_click(g,ask,finish):
     root=g['app']
@@ -91,7 +93,7 @@ def _dispatch_click(g,ask,finish):
     update=g['update']
     def valid(confirmed):
         return authorized(g,epoch,('click',),confirmed)
-    def bounded(operation,done,confirmed=False):
+    def bounded(operation,args,done,confirmed=False):
         # A UI Automation provider may block indefinitely. Never wait for it
         # on Tk, or allow a late lookup to authorize a fresh invocation.
         lock=threading.Lock()
@@ -115,12 +117,11 @@ def _dispatch_click(g,ask,finish):
                 else:update('Control timed out · Click cancelled')
             else:done(result)
         def task():
-            try:result=operation(begin)
+            try:result=_uia_call(operation,args,deadline,lambda:valid(confirmed or operation=='inspect'),begin)
             except Exception:result=None if invoking else False
             finally:_uia_slot.release()
             g['events'].put((settle,result))
-        # A timed-out provider may still own its COM apartment. Retain the
-        # slot until it actually exits, even when Tk has retired its result.
+        # Do not overlap providers during timeout cleanup.
         if not _uia_slot.acquire(blocking=False):
             update('Previous control request still running · Click cancelled')
             return
@@ -136,7 +137,7 @@ def _dispatch_click(g,ask,finish):
     def perform(target,confirmed):
         if not valid(confirmed):
             update('Click cancelled');return
-        bounded(lambda begin:_uia_call(actions.click,point,target,confirmed,begin),complete,confirmed)
+        bounded('click',[point,target,confirmed],complete,confirmed)
     def inspected(target):
         confirm=ask or g['prefs'].permissions.get('click')=='Ask first'
         if not target or not valid(confirm):
@@ -150,9 +151,9 @@ def _dispatch_click(g,ask,finish):
                     'Type T · Click at pointer',prompt,parent=owner,default='no'):
                 update('Click cancelled');return
         root.after(180,perform,target,confirm)
-    bounded(lambda begin:_uia_call(actions.window_info,point),inspected)
+    bounded('inspect',[point],inspected)
 
-def dispatch(g,command,*,confirm=False,preserve_draft=False):
+def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
     kind,arg=command
     root=g['app']
     pet=g.get('pet')
@@ -181,9 +182,10 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
         if not arg:update('Search cancelled.');return
     if kind=='copy' and not g['last_reply']:
         update('There is no reply to copy in this chat.');return
+    attached=g['shot'] if kind=='save' and save_preview else None
     details={
         'handoff':'Replace the clipboard with this task and open Skydive. Paste and send it there yourself.',
-        'save':'Save the primary screen to Pictures / Type T as a PNG.',
+        'save':('Save the attached preview' if attached is not None else 'Capture the current primary screen and save it')+' to Pictures / Type T as a PNG.',
         'look':'Upload a fresh image of your primary screen to GPT. This can include private information and incur API charges.',
         'copy':'Replace your clipboard with the last English reply.',
         'find':'Search filenames in Desktop, Downloads, Documents and Pictures. Results stay local.',
@@ -218,8 +220,8 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
                 if path is None:cancelled()
                 else:finish('Saved · Pictures / Type T / '+path.name)
             g['worker'](lambda:actions.save_image(im,allowed) if allowed() else None,saved,'Could not save screenshot.',cue='work')
-        if kind=='save' and g['shot'] is not None:
-            save_png(g['shot']);return
+        if attached is not None:
+            save_png(attached);return
         update('Capturing the primary screen…',True)
         windows=[pet.chat,pet.pet] if floating else [root]
         def captured(im):
@@ -230,7 +232,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
                 update('Screen ready')
                 g['submit'](direct_image=im,screen_question=arg or 'What do you see on my screen?',
                             on_screen_success=clear_submitted)
-        capture_hidden(g,windows,g['prefs'].manual_scale if kind=='look' else None,captured)
+        capture_hidden(g,windows,g['prefs'].manual_scale if kind=='look' else None,captured,allowed=allowed)
     elif kind in ('handoff','open'):
         key='skydive' if kind=='handoff' else arg
         title='Skydive' if key=='skydive' else key

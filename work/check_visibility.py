@@ -8,7 +8,7 @@ draw=ImageDraw.Draw(sample)
 draw.text((90,100),'Unity   |   Console',fill='white',font=ImageFont.truetype('segoeui.ttf',65))
 draw.text((90,245),'Red cube missing in Forest scene',fill='orange',font=ImageFont.truetype('consola.ttf',48))
 grab=Mock(return_value=sample)
-ImageGrab.grab=grab
+action_ui._grab_image=grab
 test='You should be able to see my screen right now.'
 try:
     memory.save(memory.chat,'You can see on my screen.',dict(ja='見えません。',en='I cannot see your screen.'))

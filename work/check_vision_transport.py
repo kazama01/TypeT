@@ -7,6 +7,7 @@ import threading
 import time
 import http.client
 import psutil
+import local_vision
 from unittest.mock import patch
 
 from PIL import Image
@@ -83,11 +84,11 @@ try:
     actual=viewer.port
     snapshots=[]
     requests=[]
-    connections=psutil.net_connections
+    connections=local_vision.socket_owners
     request=http.client.HTTPConnection.request
-    def snapshot(**kwargs):
+    def snapshot(*args,**kwargs):
         snapshots.append(1)
-        return [] if len(snapshots)==1 else connections(**kwargs)
+        return [] if len(snapshots)==1 else connections(*args,**kwargs)
     def send(conn,*args,**kwargs):
         requests.append(len(snapshots))
         return request(conn,*args,**kwargs)
@@ -98,14 +99,14 @@ try:
          patch('local_vision.guard_server',return_value=None), \
          patch('local_vision.probe_devices',return_value='Vulkan0: NVIDIA GeForce RTX 5060'), \
          patch.object(subprocess,'Popen',side_effect=existing_child), \
-         patch.object(psutil,'net_connections',side_effect=snapshot), \
+         patch.object(local_vision,'socket_owners',side_effect=snapshot), \
          patch.object(http.client.HTTPConnection,'request',send):
         viewer.start()
         assert requests==[2]
     assert viewer.call('/health')=={'status':'ok'}
     image=Image.new('RGB',(32,32),'navy')
     snapshots.clear();requests.clear()
-    with patch.object(psutil,'net_connections',side_effect=snapshot), \
+    with patch.object(local_vision,'socket_owners',side_effect=snapshot), \
          patch.object(http.client.HTTPConnection,'request',send):
         assert viewer.describe(image)=='synthetic'
         assert requests==[2]
@@ -117,7 +118,7 @@ try:
         if threading.current_thread() is not threading.main_thread():return wait(timeout)
         retries.append(timeout)
         return True
-    with patch.object(psutil,'net_connections',return_value=[]), \
+    with patch.object(local_vision,'socket_owners',return_value=[]), \
          patch.object(http.client.HTTPConnection,'request') as sent, \
          patch.object(viewer.stop,'wait',cancel_retry):
         try:viewer.describe(image)
