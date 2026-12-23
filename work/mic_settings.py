@@ -220,19 +220,21 @@ def dialog(g):
     bar=line(8)
     label(bar,'Web search · Codex')
     choice(bar,web_mode,web_lookup.MODES).config(width=12)
-    label(line(6),'Use /web or “Search online”. Automatic also checks time-sensitive questions.').config(wraplength=320,justify='left')
+    label(line(6),'Review chat and voice searches first. Automatic also suggests searches for current information.').config(wraplength=320,justify='left')
     def examples():
         from tkinter import messagebox
         messagebox.showinfo('Type T · Desktop commands',
-            'Luna interprets your message. Type T checks permissions on this PC. '
+            'Luna interprets your request and any conditions. Type T applies your permissions on this PC. '
             'For local commands without chat, type /save, /open Rider, /copy, /volume down, /find filename, /note text, /type text, /click or /handoff task.\n\n'+
             '\n'.join('• '+v[2] for v in actions.ACTIONS.values())+
-            '\n\n“Take a screenshot” captures the current primary screen. Ctrl+Shift+S or the pet menu saves the attached preview if present, otherwise a fresh screenshot. Files go to Pictures / Type T. Send screen to GPT also applies when Luna recognizes a request for visual help. Automatic uploads a fresh primary-screen image without prompting. '
+            '\n\n“Take a screenshot” captures the current primary screen. Ctrl+Shift+S or the pet menu saves the attached preview if present, otherwise a fresh screenshot. Files go to Pictures / Type T. Local saving works with sharing blocked. Send screen to GPT also applies when Luna recognizes a request for visual help. Ask first includes attached previews. Automatic can skip the prompt when Luna understands you want to share. '
+            'For notes, typing, file searches and Skydive tasks, Luna must copy your text exactly. Quotes are optional. '
             'Search checks Desktop, Downloads, Documents and Pictures. Notes append to Documents / Type T / Notes.txt.'
-            '\n\nPoint at a target before clicking. For typing, focus the Notepad editor during the countdown. '
-            'Clicks activate controls that support Windows UI Automation Invoke. Use Ask first for important work.'
+            '\n\nKeep the pointer on the target from submission until the click. For typing, focus the Notepad editor during the countdown. '
+            'Type T verifies the control before routing and again before clicking. Use Ask first for important work.'
             '\n\n“Ask Skydive to…” opens Skydive and copies your task. Paste it there to continue. Both Open apps and Write clipboard apply.'
-            '\n\n/web latest Unity release · Search online for Unity release notes. /web skips API routing. Ask first prompts before searching.'
+            '\n\nReview the proposed Astra question before sending it with chat context and relevant memories. Only a manually submitted single term like /astra Unity can skip review.'
+            '\n\nLuna interprets /web and /astra questions before review. This can cost API tokens even if you decline. For /web follow-ups Luna may also receive your previous question. Codex runs the search. Only a manually typed term like /web Unity can skip review. Ask first always prompts.'
             '\n\nApps: '+', '.join(actions.APPS),parent=win)
     g['button'](line(),'Command examples',examples).pack(anchor='w')
     page=tk.Frame(tabs,bg=bg,padx=12,pady=12)

@@ -136,13 +136,79 @@ with patch.object(actions,'notepad_target',return_value=target),patch.object(act
     send.assert_not_called()
 print('PASS: click, edit and launch rejected after invalidation')
 
-# Optimized Python must still reject a corrupt download without contacting the hub.
+# Exercise the real digest checks under -O using tiny fixtures and a fake hub.
 import sys,tempfile
+vision_code="""
+import hashlib,runpy,sys
+from pathlib import Path
+from types import SimpleNamespace
+
+def download(repo,name,*,local_dir):
+    if sys.argv[2]=='offline':raise RuntimeError('unexpected download')
+    path=Path(local_dir,name)
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b'corrupt' if name==sys.argv[2] else name.encode())
+    return str(path)
+
+sys.modules['huggingface_hub']=SimpleNamespace(hf_hub_download=download)
+installer=runpy.run_path(sys.argv[1])
+for name in installer['ASSETS']:
+    installer['ASSETS'][name]=hashlib.sha256(name.encode()).hexdigest()
+installer['install']()
+"""
+def run_vision_install(cwd,bad_name):
+    return subprocess.run([sys._base_executable,'-I','-S','-O','-c',vision_code,Path('downloadvision.py').resolve(),bad_name],
+                          cwd=cwd,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW,timeout=8)
+
 with tempfile.TemporaryDirectory() as tmp:
-    Path(tmp,'bad').write_bytes(b'corrupt')
-    code=("import sys,types;sys.modules['huggingface_hub']=types.SimpleNamespace(hf_hub_download=lambda *a,**k:'bad');"
-          "exec("+repr(Path('downloadvision.py').read_text(encoding='utf8'))+")")
-    result=subprocess.run([sys._base_executable,'-I','-S','-O','-c',code],cwd=tmp,capture_output=True,
-                          creationflags=subprocess.CREATE_NO_WINDOW,timeout=8)
-    assert result.returncode and b'SHA-256 mismatch' in result.stderr and b'OK' not in result.stdout
-print('PASS: digest verification in optimized mode')
+    root=Path(tmp,'vision')
+    root.mkdir()
+    names=(local_vision.MODEL.name,local_vision.PROJ.name)
+    for originals in ({},{name:b'original' for name in names}):
+        for name,data in originals.items():(root/name).write_bytes(data)
+        for bad_name in names:
+            result=run_vision_install(tmp,bad_name)
+            assert result.returncode and b'SHA-256 mismatch for '+bad_name.encode() in result.stderr, result.stderr
+            assert b'OK' not in result.stdout
+            assert {path.name:path.read_bytes() for path in root.iterdir()}==originals
+    for mode in ('valid','offline'):
+        result=run_vision_install(tmp,mode)
+        assert result.returncode==0, result.stderr
+        assert all((root/name).read_bytes()==name.encode() for name in names)
+print('PASS: optimized vision installer verifies both models before replacing either and reuses valid files')
+
+# Run the real speech installer under -O. Simulate the model's full size so
+# the digest check runs on a tiny, deliberately corrupt file.
+code="""
+import io,runpy,sys,urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+stat=Path.stat
+def model_stat(path,*args,**kwargs):
+    info=stat(path,*args,**kwargs)
+    if path.name in ('model.partial','model.bin'):
+        return SimpleNamespace(st_size=483545366)
+    return info
+
+with patch.object(Path,'stat',model_stat),patch.object(urllib.request,'urlopen',lambda *a,**kw:io.BytesIO(b'corrupt')):
+    runpy.run_path(sys.argv[1],run_name='__main__')
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp,'speech-small.en')
+    root.mkdir()
+    for name,error in [('config.json',b'Size mismatch'),('model.bin',b'SHA-256 mismatch')]:
+        if name=='model.bin':
+            for asset,size in [('config.json',2657),('tokenizer.json',2128466),('vocabulary.txt',422309)]:
+                (root/asset).write_bytes(bytes(size))
+        target=root/name
+        for cached in (False,True):
+            if cached:target.write_bytes(b'original')
+            result=subprocess.run([sys._base_executable,'-I','-S','-O','-c',code,Path('install_speech.py').resolve()],
+                                  cwd=tmp,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW,timeout=8)
+            assert result.returncode and error+b' for '+name.encode() in result.stderr, (result.stdout,result.stderr)
+            assert b'Verified '+name.encode() not in result.stdout
+            if cached:assert target.read_bytes()==b'original'
+            else:assert not target.exists()
+print('PASS: optimized speech installer rejects corrupt downloads and preserves cached files')

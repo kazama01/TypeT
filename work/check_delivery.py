@@ -5,6 +5,7 @@ import httpx2
 import routing
 import json
 import actions
+from action_policy import ScreenGrant,Decision
 
 request=httpx2.Request('POST','https://example.invalid/')
 with patch.object(routing,'configured_key',return_value='test'), \
@@ -29,14 +30,21 @@ with patch.object(routing,'configured_key',return_value='test'), \
             def select(*args,schema,**kwargs):
                 choices=json.loads(schema.read_text())['properties']['selection']['anyOf']
                 assert len(choices)==3
-                return json.dumps(dict(selection=dict(name='request_command',arguments=dict(action='copy',argument='',intent='implied',evidence='clipboard'))))
+                return json.dumps(dict(selection=dict(name='request_command',arguments=dict(action='copy',argument='',intent='implied',evidence='clipboard',decision='confirm',reference=None))))
             codex.side_effect=select
             text='Put your previous answer on the clipboard.'
             args,route=routing.deliver('codex',text,None,False,commands=True,allow_screen=True)
-            assert route=='Command requested' and actions.interpret(args,text)==(('copy',''),True)
+            assert route=='Command requested' and actions.interpret(args,text)==(('copy',''),Decision.ASK)
             codex.side_effect=None
+            for service,text,topic in [('web','Do an internet lookup for Unity','Unity'),
+                                       ('astra','Have Astra diagnose the crash','diagnose the crash')]:
+                proposal=dict(action=service,argument=topic,intent='direct',evidence=text,decision='proceed',reference=None)
+                codex.return_value=json.dumps(dict(selection=dict(name='request_command',arguments=proposal)))
+                args,route=routing.deliver('codex',text,None,False,commands=True,allow_screen=True)
+                assert route=='Command requested'
+                assert actions.interpret(args,text)==((service,topic),Decision.ASK)
             for selection in ('cloud','cloud_text','local_only','clarify','not_needed'):
-                screen=dict(processing=selection,allow_upload=selection in ('cloud','cloud_text'))
+                screen=dict(processing=selection,allow_upload=selection in ('cloud','cloud_text'),decision='proceed')
                 codex.return_value=json.dumps(dict(selection=dict(name='request_current_screen',arguments=screen)))
                 assert routing.deliver('codex','read my screen',None,False,allow_screen=True)==(screen,'Screen requested')
                 assert routing.deliver('codex','read my screen',None,False,allow_screen=True,context_check=True)==(screen,'Screen requested')
@@ -51,7 +59,7 @@ print('PASS: no second submission after timeout, connection failure or server er
 
 # A synthetic CLI and its descendant keep inherited output handles open.
 # Both must die on timeout or permission revocation.
-import guarded,psutil,sys,time,subprocess,tempfile
+import guarded,psutil,sys,time,subprocess,tempfile,threading
 from pathlib import Path
 from child_env import child_env
 with tempfile.TemporaryDirectory() as directory:
@@ -70,9 +78,25 @@ Path('sent').touch()
     command=[sys._base_executable,'-I','-S','-c']
     assert guarded.run_cli(command+['import sys;sys.stdout.buffer.write(sys.stdin.buffer.read())'],
                            input=b'x'*100000,cwd=root,env=child_env(),timeout=5).stdout==b'x'*100000
+    # Expiry during process creation must prevent the stdin handoff.
+    def expired():raise routing.ScreenCancelled()
+    try:
+        guarded.run_cli(command+["import sys;sys.stdin.read()"],cwd=root,env=child_env(),
+                        input=b'private',timeout=5,before_input=expired)
+    except routing.ScreenCancelled:pass
+    else:raise AssertionError('Missing final check before CLI input')
+    # A caller passing only the lifetime check gets the same writer gate.
+    supervisor=threading.current_thread()
+    def revoked_on_writer():
+        if threading.current_thread() is not supervisor:raise routing.RequestCancelled()
+    try:
+        guarded.run_cli(command+["import sys;sys.stdin.read()"],cwd=root,env=child_env(),
+                        input=b'private',timeout=5,check=revoked_on_writer)
+    except routing.RequestCancelled:pass
+    else:raise AssertionError('CLI writer skipped the lifetime check')
     for revoke in (True,False):
         ready.unlink(missing_ok=True)
-        def check():routing.check_screen(None,lambda:not ready.exists())
+        def check():routing.check_permission(ScreenGrant(lambda:not ready.exists()))
         started=time.monotonic()
         try:
             guarded.run_cli(command+[launcher],cwd=root,env=child_env(),timeout=8 if revoke else 1.5,
@@ -84,3 +108,66 @@ Path('sent').touch()
             try:psutil.Process(pid).wait(timeout=2)
             except psutil.NoSuchProcess:pass
 print('PASS: bounded CLI tree termination and screen cancellation')
+
+# Simulate a slow answer without sleeping for the 12-second OCR lifetime.
+def delayed_cli(*args,check,before_input,**kwargs):
+    global fresh,active
+    before_input()
+    fresh=False
+    check()
+    try:before_input()
+    except routing.ScreenCancelled:pass
+    else:raise AssertionError('Expired observation could be retransmitted')
+    active=False
+    try:check()
+    except routing.ScreenCancelled:pass
+    else:raise AssertionError('Revoked request still running')
+    active=True
+    return subprocess.CompletedProcess(args,0,b'answer')
+
+with patch.object(routing,'run_cli',delayed_cli),patch.object(routing,'codex_env',return_value={}):
+    for model in (routing.ASTRA,routing.LUNA):
+        active=fresh=True
+        grant=ScreenGrant(lambda:active,lambda:fresh)
+        assert routing.codex('test','synthetic OCR',model,grant=grant)=='answer'
+print('PASS: OCR expiry blocks a new submission while ongoing work honors revocation')
+
+# The fallback classifier must keep the original turn's cancellation check
+# through process creation, stdin and the wait for a response.
+from unittest.mock import Mock
+for phase in ('writer','wait'):
+    active=True
+    def pending(*args,before_input,check,**kwargs):
+        global active
+        check()
+        if phase=='wait':before_input()
+        active=False
+        (before_input if phase=='writer' else check)()
+        raise AssertionError('Unprotected text handoff')
+    with patch.object(routing,'configured_key',return_value=None),patch.object(routing,'codex_env',return_value={}), \
+         patch.object(routing,'run_cli',pending):
+        try:routing.deliver('test','private conversation',None,False,commands=True,grant=lambda:active)
+        except routing.RequestCancelled:pass
+        else:raise AssertionError('Cancelled fallback finished')
+
+# Revoke just before the SDK transport gets the request. The shared client
+# must use the current worker's check and clear it even when the SDK throws.
+import openai
+sent=Mock()
+def offline(**kwargs):
+    def revoke(request):
+        global active
+        active=False
+    kwargs['event_hooks']['request'].insert(0,revoke)
+    return httpx2.Client(transport=httpx2.MockTransport(sent),**kwargs)
+active=True
+with patch.object(routing,'_client',None),patch.object(routing,'configured_key',return_value='test'), \
+     patch.object(openai,'DefaultHttpxClient',offline),patch.object(routing,'codex') as fallback:
+    try:routing.deliver('test','private',None,False,grant=ScreenGrant(lambda:active))
+    except routing.ScreenCancelled:pass
+    else:raise AssertionError('Revoked request reached transport')
+    sent.assert_not_called()
+    fallback.assert_not_called()
+    assert routing._http_grant.get() is None
+    routing._client.close()
+print('PASS: pending fallback selection and HTTP input honor revocation')

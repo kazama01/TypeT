@@ -1,40 +1,22 @@
-"""Identify direct spoken requests in the user's message, never in prior context."""
+"""Validate model-selected spans without interpreting the user's language."""
 import re
 
-POLITE=r"(?:(?:(?:can|could|would|will) you|i (?:want|need) you to|i['’]d like you to)[, ]+)?(?:please[, ]+)?"
-ASTRA=r'(?:/astra|hey[, ]+astra|(?:ask|use|switch to)[, ]+astra)'
-WEB=r'(?:/web|search (?:online|(?:the )?(?:web|internet))|look (?:it |this |that )?up online|web search|google it)'
-NEGATIVE=re.compile(r"""(?:\b(?:no|not|never|without|avoid|stop|instead of|how (?:do i|to)|should i|should we|do you|did you|why|if i|when i|whether to|want to|trying to)|n['’]t)(?:[, ]+(?:ever|please|just|actually|really|you|to))*[, ]*$""",re.I)
-INTRO=re.compile(r"(?:^|[.?!,:;—–-]\s*|\b(?:and|then|so|now|just|also|okay|ok|actually|well|type t|go ahead and)\s+)$",re.I)
-ASK=re.compile(r"(?:/|hey\b|please\b|(?:can|could|would|will) you\b|i\b)",re.I)
+DECISIONS=('proceed','confirm','hold','deny','clarify')
 
-def pattern(action):
-    return re.compile(r'(?<![\w/])'+POLITE+action+r'(?=$|[\s,.:;!?—–-])',re.I)
-ASTRA_MARK=pattern(ASTRA)
-WEB_MARK=pattern(WEB)
-
-def extract(text,marker):
-    text=text.strip()
-    for m in marker.finditer(text):
-        left,right=text[:m.start()],text[m.end():]
-        if NEGATIVE.search(left) or re.search(r"\b(?:i|we|they|you|people|how|when|where|how can i|allowed to|supposed to|able to|like to|going to|used to|why not|(?:want|need) you to|wondering if|if)\s+$",left,re.I):continue
-        if left.count('"')%2 or left.count('`')%2:continue
-        # An apostrophe inside a word does not close a single-quoted example.
-        if left.endswith("'") or left.rfind('“')>left.rfind('”'):continue
-        if re.search(r"‘(?:[^’]|(?<=\w)’(?=\w))*\Z",left):continue
-        # Bare imperatives need a clause boundary or a clear trailing instruction.
-        if left and not (INTRO.search(left) or ASK.match(m.group())):
-            if not (re.search(r'\b(?:this|it|that|problem|issue|error|question|here|one)\s+$',left,re.I)
-                    or re.fullmatch(r'(?:\s+(?:please|for this|for that|for me))?[.!? ]*',right,re.I)):continue
-        if re.match(r"\s+(?:means?|is (?:a|the) (?:command|phrase)|as a (?:phrase|word))\b",right,re.I):continue
-        left=re.sub(r'\b(?:and|so|then|also|just|now|actually|go ahead and)\s+$','',left,flags=re.I).rstrip(' ,;:—–-')
-        if re.fullmatch(r'(?:okay|ok|well|hey|hi|type t|please)[,.!? ]*',left,re.I):left=''
-        right=right.lstrip(' ,.:;!?—–-')
-        right=re.sub(r'^(?:for (?:this|that)(?: one)?|for me|please)(?=$|[,.:;!?])[,.:;!? ]*','',right,flags=re.I)
-        if marker is WEB_MARK:right=re.sub(r'^for\s+','',right,flags=re.I)
-        else:right=re.sub(r'^(?:to|and)\s+','',right,flags=re.I)
-        if left and not right:left=left.rstrip('.')
-        if left and right and left[-1] not in '.?!':left+='.'
-        if left and right:right=right[0].upper()+right[1:]
-        return ' '.join(p for p in (left,right) if p)
-    return None
+def validate_reference(query,reference):
+    """Bind exactly one occurrence to this query. The model supplies its meaning."""
+    if not isinstance(reference,dict) or set(reference)!={'span','occurrence','possessive','topic'}:
+        raise ValueError('Invalid reference')
+    span,occurrence=reference['span'],reference['occurrence']
+    if (not isinstance(span,str) or not span or span!=span.strip() or not span.isprintable()
+            or type(occurrence) is not int or not 1<=occurrence<=len(query)
+            or type(reference['possessive']) is not bool or not isinstance(reference['topic'],str)):
+        raise ValueError('Invalid reference fields')
+    # An occurrence of "it" inside "with" is not a separate token.
+    # Delimit Latin words without requiring spaces in Japanese text.
+    pattern=re.escape(span)
+    if span[0].isascii() and span[0].isalnum():pattern=r'(?<![A-Za-z0-9_])'+pattern
+    if span[-1].isascii() and span[-1].isalnum():pattern+=r'(?![A-Za-z0-9_])'
+    for index,match in enumerate(re.finditer(pattern,query),1):
+        if index==occurrence:return match.span()
+    raise ValueError('Reference not in query')

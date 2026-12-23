@@ -59,8 +59,8 @@ class Memory:
             "SELECT 1 FROM terms_config WHERE k='secure-delete' AND v=1").fetchone()
 
     @contextmanager
-    def connection(self):
-        db=sqlite3.connect(self.path,timeout=3)
+    def connection(self,*,timeout=3):
+        db=sqlite3.connect(self.path,timeout=timeout)
         try:
             db.row_factory=sqlite3.Row
             db.execute('PRAGMA foreign_keys=ON')
@@ -103,14 +103,14 @@ class Memory:
             with self.connection() as db:
                 db.execute('BEGIN IMMEDIATE')
                 if not db.execute('SELECT 1 FROM chats WHERE id=?',(ident,)).fetchone():
-                    raise sqlite3.IntegrityError('Chat no longer available')
+                    raise MissingChat('Chat was deleted')
                 db.execute('UPDATE state SET active=?',(ident,))
             self.chat=ident
 
-    def delete(self,ident):
+    def delete(self,ident,*,timeout=3):
         with self._selection:
             selected=self.chat==ident
-            with self.connection() as db:
+            with self.connection(timeout=timeout) as db:
                 db.execute('DELETE FROM chats WHERE id=?',(ident,))
                 if not self.secure_fts:
                     db.execute("INSERT INTO terms(terms) VALUES('rebuild')")
@@ -119,10 +119,26 @@ class Memory:
                     replacement=self._new(db,activate=needs_active)
             if selected:self.chat=replacement
 
-    def save(self,ident,user,answer):
-        with self.connection() as db:
-            db.execute('INSERT INTO turns(chat,user,ja,en) VALUES(?,?,?,?)',
-                       (ident,user,answer['ja'],answer['en']))
+    def require_chat(self,ident,*,timeout=3):
+        """Check the original destination without selecting a replacement."""
+        with self.connection(timeout=timeout) as db:
+            if not db.execute('SELECT 1 FROM chats WHERE id=?',(ident,)).fetchone():
+                raise MissingChat('Chat was deleted')
+
+    def save(self,ident,user,answer,*,check=None,timeout=3):
+        with self.connection(timeout=timeout) as db:
+            # The insert checks chat identity atomically, even if another
+            # window deleted it while this connection waited for a lock.
+            try:
+                db.execute('INSERT INTO turns(chat,user,ja,en) VALUES(?,?,?,?)',
+                           (ident,user,answer['ja'],answer['en']))
+            except sqlite3.IntegrityError as exc:
+                if getattr(exc,'sqlite_errorcode',None)==sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+                    raise MissingChat('Chat was deleted') from exc
+                raise
+            # SQLite can wait for another writer. Roll back if authorization
+            # was withdrawn while the insert was blocked.
+            if check is not None:check()
 
     def chats(self):
         with self.connection() as db:

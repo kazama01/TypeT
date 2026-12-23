@@ -186,8 +186,12 @@ with TemporaryDirectory() as tmp:
     assert [r['user'] for r in first.turns(first.chat)]==['new question']
     assert [r['user'] for r in second.turns(second.chat)]==['unrelated conversation']
     try:first.save(old,'late result',answer)
-    except sqlite3.IntegrityError:pass
+    except MissingChat:pass
     else:raise AssertionError('Delayed save redirected to another chat')
+    try:first.require_chat(old)
+    except MissingChat:pass
+    else:raise AssertionError('Deleted destination still accepted')
+    first.require_chat(first.chat)
     store=Memory(Path(tmp)/'selection.db')
     b=store.chat
     answer=dict(ja='test',en='test')

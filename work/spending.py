@@ -65,4 +65,4 @@ def web_calls(count=0):
                     ON CONFLICT(day) DO UPDATE SET calls=calls+excluded.calls""",(count,))
             return db.execute("""SELECT coalesce(sum(calls),0),
                 coalesce(sum(CASE WHEN day=date('now','localtime') THEN calls END),0) FROM web_usage""").fetchone()
-    except sqlite3.Error:return None
+    except (sqlite3.Error,OSError):return None

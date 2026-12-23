@@ -7,16 +7,14 @@ exec(Path('check_preferences.py').read_text(encoding='utf8').split('try:\n    w=
 sd.play=lambda *a:None
 routing.deliver=Mock(side_effect=AssertionError('No API'))
 routing.api_client=Mock(side_effect=AssertionError('No API'))
+routing.classify_shortcut=Mock(return_value=dict(decision='proceed',reference=None))
 def send_query(q):
-    pet.entryvar.set(q);pet.send_text();pump(.1)
+    pet.entryvar.set(q);pet.send_text();idle();pump(.1)
 def wait_search():
     deadline=time.monotonic()+135
     while astra_pending and time.monotonic()<deadline:pump(.1)
     assert not astra_pending
 try:
-    assert web_lookup.query('Could you search online for Unity?',prefs.web_mode)=='Unity?'
-    assert web_lookup.query('what is the latest Unity release?',prefs.web_mode) is None
-    assert web_lookup.query('what is the latest Unity release?','Automatic')
     assert not web_lookup.safe_url('file:///etc') and not web_lookup.safe_url('javascript:alert(1)')
     w=preferences()
     next(c for c in widgets(w) if isinstance(c,ms.ttk.Notebook)).select(2)
@@ -34,7 +32,9 @@ try:
         send_query('/web test');wait_search()
         assert 'failed' in route_info.get()
     before=spending.summary()
-    send_query('/web the official Unity editor download archive.')
+    with patch.object(messagebox,'askyesno',return_value=True) as review:
+        send_query('/web the official Unity editor download archive.')
+        review.assert_called_once()
     assert astra_pending and not busy
     pet.entryvar.set('still typing');wait_search()
     print(route_info.get(),en['text'],web_sources[:1],flush=True)

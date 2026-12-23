@@ -122,7 +122,9 @@ sd.query_devices=lambda **kw:dict(default_samplerate=24000)
 sd.RawInputStream=Input
 engine.whisper=Obj(transcribe=lambda *a,**k:([Obj(text='hello')],None))
 sent=[]
-submit=lambda *a:sent.append(field.get())
+def submit(*,auto_sent):
+    assert auto_sent
+    sent.append(field.get())
 def trigger():
     assert ctypes.windll.user32.PostThreadMessageW(hotkey.tid,0x312,1,0)
     pump(.16)

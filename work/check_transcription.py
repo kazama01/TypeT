@@ -9,7 +9,9 @@ class Input:
 sd.query_devices=lambda **kw:dict(default_samplerate=24000)
 sd.RawInputStream=Input
 sent=[]
-submit=lambda *a:sent.append(field.get())
+def submit(*,auto_sent):
+    assert auto_sent
+    sent.append(field.get())
 def change(name):
     win=preferences()
     radio=next(w for w in widgets(win) if isinstance(w,tk.Radiobutton) and w['value']==name)

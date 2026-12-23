@@ -20,7 +20,9 @@ try:
     idle_recent_ja=idle_context[1]
     calls=[]
     def fake(data,image=None,on_text=None):
-        if data.get('allow_screen') and 'screen' in data['text']:return dict(request_screen=dict(processing='cloud',allow_upload=True))
+        if data.get('allow_screen') and 'screen' in data['text']:
+            assert image is None and data['local_screen'] is None
+            return dict(request_screen=dict(processing='cloud',allow_upload=True,decision='confirm'))
         calls.append((data,Image.open(image).size if image else None))
         answer=dict(audio=Path('47-0.wav').read_bytes(),ja='はい。',en='Test')
         if on_text:on_text(answer)

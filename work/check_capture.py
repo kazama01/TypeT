@@ -438,6 +438,33 @@ try:
         popup.destroy()
         release.set();pump(.2)
         assert not _capture_pending and not delivered
+    # A preview owns the same Cancel and Escape behavior as a command. The
+    # unrelated live session must survive both early and in-flight cancellation.
+    live=session=threading.Event()
+    live.mode='Text only';live.since=time.monotonic();live.visual=live.words=None
+    for method in ('button','pet','escape'):
+        started.clear();cancelled.clear();release.clear()
+        with patch.object(action_ui,'_grab_image',side_effect=until_cancelled) as grab:
+            capture()
+            token=foreground_cancel
+            try:
+                assert busy and token and cancel_button.winfo_manager()
+                if method=='button':cancel_button.invoke()
+                elif method=='pet':pet.escape(None)
+                else:
+                    pump(.5)
+                    assert started.is_set()
+                    escape()
+                    assert cancelled.wait(1)
+                assert token.is_set() and not busy and foreground_cancel is None
+                assert live is session and not session.is_set()
+                assert shot is None and app.attributes('-alpha')==alpha and other.attributes('-alpha')==1
+                assert 'cancelled' in status['text'].lower()
+                if method!='escape':grab.assert_not_called()
+            finally:
+                release.set();pump(.4)
+            assert not _capture_pending and shot is None
+    end_live()
     with patch.object(action_ui,'_grab_image',return_value=Image.new('RGB',(100,100))) as once:
         update('Capturing',True)
         def request():action_ui.capture_hidden(globals(),[app],None,delivered.append)
@@ -590,26 +617,39 @@ try:
     with Image.open(next(directory.iterdir())) as png:
         assert png.format=='PNG'
         png.verify()
-    # Even a confident cloud proposal cannot override a request to ask
-    # first, for either a selected preview or an existing OCR description.
+    # Check the selected preview without sending any image or OCR first.
+    # A model request for confirmation applies even under Automatic.
+    before_review=prefs
+    prefs=replace(prefs,permissions={**prefs.permissions,'look':'Automatic'})
     with patch.object(engine,'reply') as decide,patch.object(messagebox,'askyesno',return_value=False) as consent:
-        decide.return_value=dict(request_screen=dict(processing='cloud',allow_upload=True))
+        decide.return_value=dict(request_screen=dict(processing='cloud',allow_upload=True,decision='confirm'))
         field.delete(0,'end');field.insert(0,'Ask me before sharing this preview')
         submit();idle()
         consent.assert_called_once()
         assert shot is old and decide.call_count==1 and len(decide.call_args.args)==1
         field.delete(0,'end');field.insert(0,'draft text')
-    with patch.object(engine,'reply') as decide:
-        for choice in (dict(processing='local_only',allow_upload=False),dict(processing='clarify',allow_upload=False),
-                       dict(processing='cloud',allow_upload=False),True):
+    with patch.object(engine,'reply') as decide,patch.object(messagebox,'askyesno',return_value=True) as consent:
+        for choice in (dict(processing='local_only',allow_upload=False,decision='proceed'),
+                       dict(processing='local_only',allow_upload=False,decision='deny'),
+                       dict(processing='clarify',allow_upload=False,decision='clarify'),
+                       dict(processing='cloud',allow_upload=True,decision='hold'),
+                       dict(processing='cloud',allow_upload=True,decision='deny'),
+                       dict(processing='cloud',allow_upload=True,decision='clarify'),
+                       dict(processing='cloud',allow_upload=False,decision='proceed'),
+                       dict(processing='cloud',allow_upload=True,decision='maybe'),
+                       dict(processing='cloud',allow_upload=True),True):
             decide.return_value=dict(request_screen=choice)
             submit();idle()
-            assert shot and decide.call_count==1 and len(decide.call_args.args)==1
+            assert shot is old and decide.call_count==1 and len(decide.call_args.args)==1,choice
             assert decide.call_args.args[0]['local_screen'] is None
+            consent.assert_not_called()
             decide.reset_mock()
-    engine.reply=Mock(side_effect=[dict(request_screen=dict(processing='cloud',allow_upload=True)),
+    prefs=before_review
+    engine.reply=Mock(side_effect=[dict(request_screen=dict(processing='cloud',allow_upload=True,decision='proceed')),
                                    dict(audio=Path('47-0.wav').read_bytes(),ja='はい。',en='Test')])
-    submit();idle()
+    with patch.object(messagebox,'askyesno',return_value=True) as consent:
+        submit();idle()
+        consent.assert_called_once()
     assert engine.reply.call_args.args[1] and not engine.reply.call_args.args[0]['local_screen']
     assert shot is None and live is not None
     engine.reply.side_effect=None
@@ -620,10 +660,17 @@ try:
         original_refresh=refresh_scene
         refresh_scene=lambda token:None
         scene=('synthetic OCR',time.monotonic())
+        denied=dict(processing='cloud_text',allow_upload=True,decision='deny')
+        with patch.object(engine,'reply',return_value=dict(request_screen=denied)) as decide, \
+             patch.object(messagebox,'askyesno',return_value=True) as consent:
+            submit();idle()
+            decide.assert_called_once()
+            consent.assert_not_called()
+            assert decide.call_args.args[0]['local_screen'] is None and status['text']==actions.SCREEN_SKIPPED
         requests=[]
         def answer(data,on_text):
             requests.append(data.copy())
-            if data['allow_screen']:return dict(request_screen=dict(processing='cloud_text',allow_upload=True))
+            if data['allow_screen']:return dict(request_screen=dict(processing='cloud_text',allow_upload=True,decision='proceed'))
             return engine.reply.return_value
         engine.reply.side_effect=answer
         with patch.object(messagebox,'askyesno',return_value=False) as consent:
@@ -641,15 +688,50 @@ try:
                 assert len(requests)==1 and requests[0]['local_screen'] is None
                 requests.clear()
                 scene=('synthetic OCR',time.monotonic())
-        submit();idle()
-        assert len(requests)==2 and requests[0]['local_screen'] is None
+        def approve_dialog(*args,**kwargs):
+            frame,_,mark=latest
+            assert live.capture_after==float('inf')
+            # A frame sampled during the prompt is delivered late by Tk.
+            dialog_mark=fingerprint(frame,foreground=987)
+            app.after(1,lambda:received((live,frame,live.capture_after,dialog_mark)))
+            app.after(90,lambda:received((live,frame,time.monotonic(),mark)))
+            return True
+        with patch.object(messagebox,'askyesno',side_effect=approve_dialog):
+            submit();idle()
+        assert len(requests)==2 and requests[0]['local_screen'] is None,status['text']
         assert requests[1]['local_screen']=='synthetic OCR' and not requests[1]['commands']
         engine.reply.side_effect=None
         refresh_scene=original_refresh
-    stop();end_live()
+    stop()
+    # Exercise both fresh captures through the actual submission path.
+    for request in ('/look','Read my screen'):
+        for choice in (False,True,'error'):
+            def ask_fresh(*args,**kwargs):
+                assert live.capture_after==float('inf')
+                with patch.object(live,'is_set',side_effect=[False,True]),patch.object(live,'wait'), \
+                     patch.object(ImageGrab,'grab') as grab:
+                    watch(live)
+                    grab.assert_not_called()
+                if choice=='error':raise tk.TclError('dialog closed')
+                return choice
+            def captured(*args,**kwargs):
+                assert live.capture_after<=time.monotonic()
+                update('Ready')
+            with patch.object(messagebox,'askyesno',side_effect=ask_fresh) as ask, \
+                 patch.object(action_ui,'capture_hidden',side_effect=captured) as capture_mock, \
+                 patch.object(engine,'reply',return_value=dict(request_screen=dict(
+                     processing='cloud',allow_upload=True,decision='proceed'))) as decide:
+                field.delete(0,'end');field.insert(0,request)
+                before=time.monotonic()
+                submit();idle()
+                ask.assert_called_once()
+                assert decide.call_count==int(request!='/look')
+                assert before<=live.capture_after<=time.monotonic()
+                assert capture_mock.call_count==int(choice is True)
+    field.delete(0,'end');end_live()
     field.insert(0,'private draft')
     with patch.object(action_ui.messagebox,'askyesno',return_value=True),patch.object(action_ui,'capture_size',side_effect=ValueError()):
-        action_ui.dispatch(globals(),('look','Read the heading'))
+        action_ui.dispatch(globals(),('look','Read the heading'),confirm=True)
         pump(.55)
         assert not busy and str(send['state'])=='normal' and field.get()=='private draft'
         assert 'unavailable' in status['text']
@@ -662,7 +744,7 @@ try:
         def try_switch():
             preferences();pet.show();read_scene()
             during.append((pet.active,app.attributes('-alpha'),auxiliary.attributes('-alpha')))
-        action_ui.dispatch(globals(),('look','Read the heading'),preserve_draft=True)
+        action_ui.dispatch(globals(),('look','Read the heading'),confirm=True,preserve_draft=True)
         app.after(60,try_switch)
         pump(.55);idle()
         assert during==[(False,0,0)] and auxiliary.attributes('-alpha')==opacity
@@ -674,7 +756,7 @@ try:
     with patch.object(action_ui.messagebox,'askyesno',return_value=True):
         count=engine.reply.call_count
         opened=[]
-        action_ui.dispatch(globals(),('look','Inspect the screen'))
+        action_ui.dispatch(globals(),('look','Inspect the screen'),confirm=True)
         app.after(40,pet.settings)
         app.after(80,lambda:opened.append(tk.Toplevel(app)))
         pump(.6);idle()
@@ -684,7 +766,8 @@ try:
     pet.menu.invoke('Save screenshot');pump(.6);idle()
     assert len(list(base.rglob('*.png')))==2
     def request(data,**kw):
-        return dict(command=dict(action='save',argument='',intent='implied',evidence='Remember this moment'))
+        return dict(command=dict(action='save',argument='',intent='implied',evidence='Remember this moment',
+                                 decision='confirm',reference=None))
     engine.reply=request
     with patch.object(action_ui.messagebox,'askyesno',return_value=True) as ask:
         pet.entryvar.set('Remember this moment as a picture');pet.send_text();idle()

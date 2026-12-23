@@ -53,8 +53,11 @@ class Pet:
         self.name=self.label(head,'Type T',11,ROSE,'bold')
         self.name.pack(side='left')
         self.btn(head,'—',self.hide_chat).pack(side='right')
-        self.btn(head,'Settings',g['preferences']).pack(side='right',padx=4)
-        self.btn(head,'Full',self.settings).pack(side='right')
+        self.settings_button=self.btn(head,'Settings',g['preferences'])
+        self.settings_button.pack(side='right',padx=4)
+        self.cancel_button=self.btn(head,'Cancel',g['cancel_pending'],ROSE,'white')
+        self.full_button=self.btn(head,'Full',self.settings)
+        self.full_button.pack(side='right')
         self.replay=self.btn(head,'Replay',g['play'])
         self.replay.pack(side='right')
         self.en=self.label(self.body,'',11,INK,'bold')
@@ -198,8 +201,7 @@ class Pet:
         if self.g['stream'] is not None:return
         self.opened=False;self.chat.withdraw()
     def escape(self,event):
-        if self.g['stream'] is not None or self.g['typing_timer'] is not None or self.g.get('recognition_cancel') is not None:
-            return self.g['escape']()
+        if self.g['cancel_pending']():return 'break'
         if self.g['live']:self.g['end_live']()
         else:self.hide_chat()
         return 'break'
@@ -237,6 +239,10 @@ class Pet:
         self.opened=True;self.g['record']();self.refresh()
     def refresh(self):
         g=self.g
+        show,hide=(self.cancel_button,self.settings_button) if g['foreground_cancel'] is not None else (self.settings_button,self.cancel_button)
+        if not show.winfo_manager():
+            hide.pack_forget()
+            show.pack(side='right',padx=4,before=self.full_button)
         state=tuple(g[k]['text'] for k in ('en','ja','status','mic','replay'))+(g['busy'],g['live'] is not None,g['audio'] is not None,g['route_info'].get(),g.get('stopping') is not None)
         if state==self.last:return
         was=self.last;self.last=state

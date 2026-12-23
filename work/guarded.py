@@ -179,8 +179,8 @@ def spawn(command,*,stdout,env,creationflags,cwd=None,stdin=subprocess.DEVNULL,s
 def resume(proc,stop=None):
     # Stop may arrive during creation. In that case let teardown retire
     # the suspended process without ever running its code.
-    import psutil
     try:
+        import psutil
         if stop is None or not stop.is_set():psutil.Process(proc.pid).resume()
         return proc.job
     except BaseException:
@@ -190,8 +190,9 @@ def resume(proc,stop=None):
 # Chat and background work can overlap. Limit only outstanding process creation.
 _cli_launch=threading.BoundedSemaphore(4)
 
-def run_cli(command,*,cwd,env,timeout,input=None,check=None,merge_error=False):
-    """Own the entire CLI tree until completion, cancellation or timeout."""
+def run_cli(command,*,cwd,env,timeout,input=None,check=None,before_input=None,merge_error=False,
+            stdout_buffer=None):
+    """Own the CLI tree. A supplied bytearray retains stdout even on interruption."""
     deadline=time.monotonic()+timeout
     class Stop:
         error=None
@@ -211,14 +212,26 @@ def run_cli(command,*,cwd,env,timeout,input=None,check=None,merge_error=False):
                      stdout=subprocess.PIPE,stderr=subprocess.STDOUT if merge_error else subprocess.DEVNULL)
     proc=launch_until(create,stop,deadline,_cli_launch)
     if proc is None:stop.validate()
-    output=[]
+    output=bytearray() if stdout_buffer is None else stdout_buffer
     errors=[]
     threads=[]
     def transfer(pipe,write):
         try:
             with pipe:
-                if write:pipe.write(input)
-                else:output.append(pipe.read())
+                if write:
+                    # Recheck on the writer itself after launch and thread
+                    # scheduling. Expiry after this handoff is not revocation.
+                    try:
+                        if before_input is not None and before_input is not check:before_input()
+                        # Every CLI caller gets a final revocation and timeout
+                        # check, even if it supplies no extra freshness rule.
+                        stop.validate()
+                    except Exception as exc:
+                        stop.error=exc
+                        return
+                    pipe.write(input)
+                else:
+                    while chunk:=pipe.read1(65536):output.extend(chunk)
         except OSError as exc:errors.append(exc)
     def start(pipe,write):
         thread=threading.Thread(target=transfer,args=(pipe,write),daemon=True)
@@ -249,4 +262,4 @@ def run_cli(command,*,cwd,env,timeout,input=None,check=None,merge_error=False):
     stop.validate()
     if any(t.is_alive() for t in threads):raise TimeoutError('CLI pipe did not close')
     if errors:raise errors[0]
-    return subprocess.CompletedProcess(command,code,output[0])
+    return subprocess.CompletedProcess(command,code,bytes(output))

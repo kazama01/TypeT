@@ -14,10 +14,12 @@ last_reply=''
 typing_timer=None
 astra_pending=False
 astra_next=False
+astra_preflight=None
 astra_notes=''
 chat_epoch=0
 permission_generation=dict.fromkeys(actions.ACTIONS,0)
 cloud_generation=0
+web_generation=0
 from memory import Memory,IncompatibleHistory,MissingChat
 from local_vision import Viewer,capture_size,fingerprint,changed
 from tkinter import messagebox
@@ -31,6 +33,32 @@ app.title('Type T  •  Luna')
 storage_warning='Storage unavailable. This session is in memory only.'
 memory=None
 closing=threading.Event()
+foreground_cancel=None
+def begin_foreground(message):
+    """Register cancellation and lock both views together for a user task."""
+    global foreground_cancel
+    foreground_cancel=threading.Event()
+    update(message,True)
+    return foreground_cancel
+
+def cancel_pending():
+    """One dispatch point for Escape and both Cancel buttons."""
+    global typing_timer
+    cancel_capture=globals().get('_cancel_capture') if globals().get('_capture_epoch')==chat_epoch else None
+    if foreground_cancel is None and not cancel_capture:return False
+    if foreground_cancel is not None:foreground_cancel.set()
+    if cancel_capture:
+        cancel_capture()
+    elif typing_timer is not None:
+        app.after_cancel(typing_timer);typing_timer=None;update('Typing cancelled')
+    elif stream is not None:record(cancel=True)
+    elif recognition_cancel is not None:
+        engine.cancel_transcription(recognition_cancel)
+        update('Cancelling transcription…',True)
+    else:
+        status.config(text='Cancellation requested…')
+    return True
+
 app.iconbitmap('type.ico')
 bg='#fcfaf7'; ink='#382b2c'; clay='#974731'; soft='#efe6df'
 app.configure(bg=bg)
@@ -76,6 +104,11 @@ status=label(app,'Loading local speech models…',10,clay);status.pack(pady=7)
 route_info=tk.StringVar(value='')
 def cancel_astra(event=None):
     global astra_next
+    # The visible route control and Escape revoke the same in-flight
+    # approval. Never cancel an unrelated task just because Astra is armed.
+    if astra_preflight is not None and astra_preflight is foreground_cancel:
+        cancel_pending()
+        return
     if astra_next:
         astra_next=False
         route_info.set('')
@@ -154,7 +187,8 @@ def costs(event=None):
             info+=f'\nLast API call  ·  {mode}  ·  {last[2]} in / {last[3]} out'
     searches=spending.web_calls()
     if searches is not None:
-        info+=f'\n\nCodex web searches · {searches[1]} today · {searches[0]} total\nCodex handles search. Natural-language routing can use the API.\nType /web to skip chat routing.'
+        info+=f'\n\nCodex web searches · {searches[1]} today · {searches[0]} total\nCodex runs the searches. Luna interprets /web and /astra first.\nAPI estimates include these checks, even if you decline.'
+    else:info+='\n\nCodex web searches · Usage unavailable'
     messagebox.showinfo('Type T · Estimated API spend',info+
         '\n\nGPT-6 Luna · USD per million tokens\nStandard   $0.10 input   $0.01 cached   $0.50 output'
         '\nFast   $0.20 input   $0.02 cached   $1.00 output'
@@ -173,7 +207,9 @@ def preferences():
     if capturing():return
     return mic_settings.dialog(globals())
 settings_row=row()
-button(settings_row,'Settings',preferences).pack(side='right')
+settings_button=button(settings_row,'Settings',preferences)
+settings_button.pack(side='right')
+cancel_button=button(settings_row,'Cancel',cancel_pending,True)
 costlabel=label(settings_row,'',9,clay)
 costlabel.config(textvariable=meter,cursor='hand2')
 costlabel.pack(side='left',expand=True)
@@ -191,8 +227,19 @@ def focus_if_active(entry):
     if current is not None and current.winfo_toplevel() is entry.winfo_toplevel():
         entry.focus_set()
 def update(text,locked=False):
-    global busy
+    global busy,foreground_cancel,astra_preflight
     busy=locked
+    if not locked:
+        if astra_preflight is not None:
+            if not astra_pending:
+                astra_preflight.set()
+                route_info.set('')
+            astra_preflight=None
+        foreground_cancel=None
+    show,hide=(cancel_button,settings_button) if foreground_cancel is not None else (settings_button,cancel_button)
+    if not show.winfo_manager():
+        hide.pack_forget()
+        show.pack(side='right',before=costlabel)
     status.config(text=text)
     for b in (mic,screen,field,send,clear,replay,speed,archive):b.config(state='disabled' if locked else 'normal')
     sync_live()
@@ -253,6 +300,9 @@ SCENE_TTL=12
 preview_handles=set()
 def refresh_scene(token):
     global scene
+    # A native prompt temporarily owns the foreground. Keep the original
+    # observation until a frame from the underlying window can be checked.
+    if getattr(token,'capture_after',0)==float('inf'):return
     if latest is None:
         scene=None
         return
@@ -331,7 +381,9 @@ def received(pair):
     global latest
     token,frame,stamp,*marks=pair
     if token is not live:return
-    if frame is not None and stamp<token.since:return
+    # Two events can share a Windows clock tick. Only admit frames
+    # strictly newer than a dismissed prompt, including queued frames.
+    if frame is not None and (stamp<token.since or stamp<=getattr(token,'capture_after',-1)):return
     if frame is None:
         end_live('Capture failed. Local vision stopped.');return
     latest=(frame,stamp,marks[0] if marks else fingerprint(frame,previous=latest[2] if latest else None))
@@ -345,12 +397,15 @@ def watch(token):
     while not token.is_set():
         try:
             when=time.monotonic()
+            if when<=getattr(token,'capture_after',-1):
+                token.wait(.05)
+                continue
             foreground=actions.user.GetForegroundWindow()
             if foreground in preview_handles:
                 token.wait(.1)
                 continue
             image=capture_size(ImageGrab.grab(all_screens=False),prefs.live_scale)
-            if foreground!=actions.user.GetForegroundWindow():
+            if when<=getattr(token,'capture_after',-1) or foreground!=actions.user.GetForegroundWindow():
                 token.wait(.05)
                 continue
             mark=fingerprint(image,foreground,previous)
@@ -459,12 +514,16 @@ def toggle_live():
 
 def worker(fn,done,error='Something went wrong. Please retry.',cue=None):
     finished=threading.Event()
+    owner=foreground_cancel
+    def failed(message):
+        # A late error must not unlock the next request's input controls.
+        if owner is None or owner is foreground_cancel:update(message)
     def task():
         try:events.put((done,fn()))
-        except (routing.UncertainDelivery,routing.ScreenCancelled) as e:
-            events.put((update,str(e)))
+        except (routing.UncertainDelivery,routing.RequestCancelled) as e:
+            events.put((failed,str(e)))
         except Exception as e:
-            events.put((lambda msg:update(msg),error+' ('+type(e).__name__+')'))
+            events.put((failed,error+' ('+type(e).__name__+')'))
         finally:finished.set()
     threading.Thread(target=task,daemon=False).start()
     if cue:
@@ -601,7 +660,7 @@ def preview(image):
         copy=image.copy();copy.thumbnail((width,size))
         thumb=ImageTk.PhotoImage(copy);panel.config(image=thumb)
         send.config(text='Send + screen');screen.config(text='Remove screen');mic.config(text='●  Dictate')
-        update('Manual preview  ·  Send + screen uploads this image to GPT.')
+        update('Manual preview  ·  Screen sharing permissions apply to this image.')
 def zoom(event):
     if shot is None or busy:return
     win=tk.Toplevel(app);win.title('Local preview · Close to return to Type T')
@@ -612,8 +671,10 @@ panel.bind('<Button-1>',zoom)
 def capture():
     if busy:return
     if shot is not None:preview(None);return
-    stop();update('Preparing screen preview…',True)
-    action_ui.capture_hidden(globals(),[app],prefs.manual_scale,preview,delay=320)
+    stop()
+    token=begin_foreground('Preparing screen preview…')
+    action_ui.capture_hidden(globals(),[app],prefs.manual_scale,preview,delay=320,
+                             allowed=lambda:not token.is_set() and not closing.is_set())
 
 def save_screen(event=None):
     if not busy and not app.grab_current():
@@ -722,16 +783,25 @@ def show_history():
         ident=chosen()
         log.config(state='normal');log.delete('1.0','end')
         if ident:
-            for a in memory.turns(ident):
+            try:turns=memory.turns(ident)
+            except sqlite3.Error:
+                log.insert('end','Could not load this conversation. Check local storage and try again.')
+                turns=[]
+            for a in turns:
                 log.insert('end','You   ·   '+a['stamp'][:16]+'\n','who')
                 log.insert('end',a['user']+'\n\n')
                 log.insert('end','Type T\n','who');log.insert('end',a['en']+'\n')
                 log.insert('end',a['ja']+'\n\n','jp')
         else:log.insert('end','Your completed conversations will appear here.')
         log.see('end');log.config(state='disabled')
-    def refresh():
+    def refresh(message=''):
         nonlocal rows
-        rows=memory.chats();items.delete(0,'end');index=0
+        try:rows=memory.chats()
+        except sqlite3.Error:
+            finish();update((message+' ' if message else '')+'Could not refresh history. Check local storage.')
+            return
+        if message:line.config(text=message)
+        items.delete(0,'end');index=0
         for i,a in enumerate(rows):
             current=a['chat']==memory.chat
             if current:index=i
@@ -740,15 +810,41 @@ def show_history():
         for b in [resume,remove]:b.config(state='normal' if rows else 'disabled')
         render()
     def choose(event=None):
-        if not chosen():return
-        memory.select(chosen());finish();restore()
+        if str(resume['state'])=='disabled':return  # Also guard double-clicks while deleting.
+        ident=chosen()
+        if not ident:return
+        try:memory.select(ident)
+        except MissingChat:
+            refresh('That conversation was deleted in another window.')
+            return
+        except sqlite3.Error:
+            line.config(text='Could not resume this conversation. Check local storage and try again.')
+            return
+        finish();restore()
+    def try_delete(ident,retries):
+        # Closing History cancels pending retries. Never re-read the selection
+        # to decide which conversation the user confirmed.
+        if not win.winfo_exists():return
+        active=ident==memory.chat
+        try:memory.delete(ident,timeout=0)
+        except sqlite3.Error as error:
+            locked=(getattr(error,'sqlite_errorcode',0) & 0xff) in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED)
+            if locked and retries:
+                line.config(text='History is busy. Retrying deletion…')
+                app.after(100,try_delete,ident,retries-1)
+                return
+            reason='History is busy.' if locked else 'Check local storage.'
+            line.config(text=f'Conversation not deleted. {reason} Please try again.')
+            for widget in (items,remove,resume):widget.config(state='normal')
+            return
+        items.config(state='normal')
+        if active:restore([])
+        refresh('Conversation deleted.')
     def delete():
         ident=chosen()
         if ident and messagebox.askyesno('Delete conversation?', 'Permanently delete this conversation from Type T’s local history?',parent=win,default='no'):
-            active=ident==memory.chat
-            memory.delete(ident)
-            if active:restore()
-            refresh()
+            for widget in (items,remove,resume):widget.config(state='disabled')
+            try_delete(ident,10)
     rows=[]
     remove=button(bottom,'Delete chat',delete);remove.pack(side='left')
     resume=button(bottom,'Resume chat',choose,True);resume.pack(side='right')
@@ -756,9 +852,21 @@ def show_history():
     items.bind('<<ListboxSelect>>',render);items.bind('<Double-Button-1>',choose)
     refresh()
 
-def submit(direct_image=None,requested_route=None,*,screen_question=None,on_screen_success=None,screen_allowed=None):
-    global astra_next,idle_context
-    if busy:return
+def skipped_status(label,decision):
+    if decision=='hold':return label+' skipped · Send again when your condition is met.'
+    if decision=='deny':return label+' skipped as requested.'
+    if decision=='clarify':return label+' skipped · Please clarify what you want me to do.'
+    return label+' skipped · Please give a direct instruction.'
+
+def submit(direct_image=None,requested_route=None,*,screen_question=None,on_screen_success=None,
+           screen_allowed=None,submitted_target=None,auto_sent=False):
+    global astra_next,idle_context,astra_preflight
+    if busy or closing.is_set():return
+    # Snapshot before any potentially slow history access or model routing.
+    # Keep this out of data, including chat history and telemetry.
+    if (submitted_target is None and direct_image is None and not requested_route and shot is None and
+            prefs.permissions.get('click') in ('Ask first','Automatic') and action_policy.direct_click(field.get())):
+        return action_ui.pin_click(globals(),lambda target:submit(submitted_target=target,auto_sent=auto_sent))
     ident=None
     if memory:
         previous=memory.chat
@@ -777,91 +885,159 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
     submitted=field.get()
     request_text=submitted if screen_question is None else screen_question
     text=request_text.strip()
-    use_astra=False
-    query=None
-    if direct_image is None and not requested_route:
+    route=None
+    manual_shortcut=False
+    plan=requested_route
+    if plan is not None:
+        if not isinstance(plan,action_policy.RoutePlan):
+            update('Missing route interpretation · Nothing sent');return
+        route,text=plan.name,plan.resolved
+        manual_shortcut=plan.manual
+    elif direct_image is None:
         try:shortcut=actions.shortcut(text)
         except ValueError:
             update('Invalid shortcut · See Settings → Permissions');return
         if shortcut:
             kind,arg=shortcut
             if kind not in actions.ROUTES:
-                try:action_ui.dispatch(globals(),shortcut)
+                try:action_ui.dispatch(globals(),shortcut,confirm=auto_sent,submitted_target=submitted_target)
                 except (OSError,tk.TclError,ValueError):update('Desktop command failed. Check the target and try again.')
                 return
-            requested_route=kind
+            route=kind
+            manual_shortcut=not auto_sent
             text=arg
-    elif requested_route=='astra':
-        # Only strip a spoken marker AFTER the model chose the route.
-        _,text=routing.command(text)
-    elif requested_route=='web':
-        extracted=web_lookup.query(text,'Keyword only')
-        if extracted is not None:text=extracted
-    sharing=action_policy.screen(request_text,preview=shot is not None)
-    if sharing is action_policy.Decision.BLOCK and (
-            shot is not None or direct_image is not None or live is not None or
-            'screen' in request_text.casefold() or 'desktop' in request_text.casefold()):
-        update(actions.SCREEN_SKIPPED);return
-    if requested_route=='astra':use_astra=True
-    if requested_route=='web':
-        if web_lookup.REFUSAL.search(request_text):
-            update('Web search skipped as requested.');return
-        query=text
-    web=query is not None
+    if len(text)>action_policy.MESSAGE_LIMIT:
+        update(f'Please shorten your message to {action_policy.MESSAGE_LIMIT} characters. Nothing sent.');return
+    # A pending default cannot change the backend of an explicit request.
+    if route is None and astra_next:route='astra'
+    web=route=='web'
+    use_astra=route=='astra'
     if web:
+        if astra_next:cancel_astra()
         if prefs.web_mode=='Blocked':
             update('Web search blocked · Settings → Permissions');return
-        if not query:
-            update('Add a question after /web or Search online.');return
-        if shot is not None:
+        if not text:
+            update('Include a question or a topic with your search.');return
+        if shot is not None or direct_image is not None:
             update('Remove the preview first · Web search uses text only.');return
-        if len(query)>900:
-            update('Please shorten the search to 900 characters.');return
-        text=query
-        if web_lookup.needs_topic(query):
-            try:recent=memory.turns(ident,1) if memory else history[-1:]
-            except sqlite3.Error:
-                update('Could not read history. Check local storage.');return
-            text=web_lookup.standalone(query,recent)
-            if text is None:
-                update('What should I look up? Include the name in your search.');return
     if (use_astra or web) and astra_pending:
         status.config(text=pending_label+' is already working. Regular chat is available.');return
-    # Show the exact proposed query before sharing anything from local history.
-    route_epoch=chat_epoch
-    search_mode=prefs.web_mode
-    if web and (search_mode=='Ask first' or text!=query):
-        owner=pet.chat if globals().get('pet') and pet.active else app
-        if not messagebox.askyesno('Type T · Search with Codex','Search online using your ChatGPT subscription?\n\n'+text,parent=owner,default='no'):
-            update('Web search cancelled · Nothing sent');return
-        if chat_epoch!=route_epoch or field.get()!=submitted or prefs.web_mode!=search_mode or shot is not None:
-            update('Search cancelled · Request changed');return
     if use_astra and not text:
         astra_next=True
         if screen_question is None:field.delete(0,'end')
         route_info.set('Astra next  ·  Click to cancel')
-        status.config(text='Ask your next question by voice or text.')
+        status.config(text='Ask your next question, then review it for Astra.')
         return
-    use_astra=use_astra or astra_next
     background_turn=web or use_astra
     task_label='Codex Web' if web else 'Astra'
-    epoch=chat_epoch
     if not text and (shot is not None or live is not None):text='What do you see on my screen?'
     if not text:return
-    if shot is not None and prefs.permissions.get('look','Blocked')=='Blocked':
+    screen_keys=action_policy.required_settings('look')
+    screen_mode=action_policy.configured(screen_keys,prefs.permissions)
+    if shot is not None and screen_mode is action_policy.Decision.BLOCK:
         update('Screen upload blocked · Save locally with Ctrl+Shift+S');return
-    # Never use an image or OCR to decide which action the user requested.
-    # Send + screen approves this particular preview, subject to privacy intent.
+    # Resolve the final operation first. Neither the model's evidence nor
+    # "Astra next" can grant permission for a future, unknown question.
+    epoch=chat_epoch
+    search_mode=prefs.web_mode
+    search_ticket=web_generation
+    revisions=permission_generation.copy()
+    def unchanged(keys):
+        # A proposal cannot inherit a new permission. Only the capabilities
+        # used by this operation can invalidate it, including on re-enable.
+        return all(permission_generation[k]==revisions[k] for k in keys)
     pending_preview=shot
     pending_live=live
+    armed=astra_next
+    # The model never receives an image or OCR to decide what to do.
     pending_context=shot is not None or live is not None
-    if direct_image is None and pending_context and len(text)>900:
-        update('Please shorten the screen question to 900 characters.');return
     check_context=use_astra and not web and direct_image is None and pending_context
+    def web_allowed():
+        return (not closing.is_set() and chat_epoch==epoch and search_ticket==web_generation
+                and prefs.web_mode==search_mode and search_mode!='Blocked')
+    # Bind every transfer (including resolved web topics) to its original
+    # store and ID. Never follow the active selection or create a replacement.
+    store=memory
+    def chat_available():
+        if store is None:return True  # In-memory conversation only.
+        try:store.require_chat(ident,timeout=0)
+        except MissingChat as exc:
+            raise routing.RequestCancelled('Chat deleted · Request cancelled') from exc
+        except sqlite3.Error as exc:
+            raise routing.RequestCancelled('Could not verify chat · Request cancelled') from exc
+        return True
+    if background_turn and plan is None and direct_image is None:
+        # Natural-language routes already have a model decision. A shortcut or
+        # armed Astra question needs one text-only decision before dispatch.
+        token=begin_foreground('Interpreting '+task_label+' request…')
+        if use_astra:
+            astra_next=False
+            astra_preflight=token
+            route_info.set('Astra  ·  Checking request  ·  Click to cancel')
+        fast_mode=fast.get()
+        def current():
+            return (not closing.is_set() and not token.is_set() and token is foreground_cancel
+                    and epoch==chat_epoch and (not web or web_allowed())
+                    and (not check_context or unchanged(screen_keys)))
+        grant=action_policy.RequestGrant(current,chat_available=chat_available)
+        def interpret_shortcut():
+            routing.check_permission(grant,sending=True)
+            result=routing.classify_shortcut(engine.cli,route,text,fast_mode,grant=grant)
+            decision=result['decision']
+            if action_policy.model_decision(decision) is action_policy.Decision.BLOCK:
+                return action_policy.RoutePlan(route,text,text,decision)
+            reference=result['reference']
+            resolved=text
+            if reference is not None:
+                routing.check_permission(grant,sending=True)
+                recent=store.turns(ident,1) if store is not None else history[-1:]
+                if not recent:return None
+                previous=recent[-1]['user']
+                topic=routing.resolve_reference(engine.cli,text,previous,fast_mode,grant=grant)
+                resolved=web_lookup.standalone(text,previous,dict(reference,topic=topic))
+                if not resolved:return None
+            return action_policy.RoutePlan(route,text,resolved,decision,manual_shortcut and reference is None)
+        def classified(result):
+            if token is not foreground_cancel:return
+            if (not current() or field.get()!=submitted or shot is not pending_preview
+                    or live is not pending_live or astra_pending):
+                update(('Web search' if web else 'Astra')+' cancelled · Request changed');return
+            if result is None:
+                update('What should I look up? Include the name in your search.');return
+            update('Preparing '+task_label+'…')
+            submit(requested_route=result,auto_sent=auto_sent)
+        worker(interpret_shortcut,classified,'Could not interpret the request. Nothing dispatched.')
+        return
+    if background_turn:
+        destination=route
+        decision=action_policy.route_payload(destination,request_text,plan.proposed if plan else text,text,
+                                             search_mode,decision=plan.decision if plan else 'confirm',
+                                             manual_shortcut=manual_shortcut)
+        if decision is action_policy.Decision.BLOCK:
+            if armed:cancel_astra()
+            update(skipped_status(task_label,plan.decision if plan else None));return
+        if decision is action_policy.Decision.ASK:
+            owner=pet.chat if globals().get('pet') and pet.active else app
+            shown=text if text.isprintable() else repr(text)
+            prompt=('Send this entire query to Codex web search?' if web else
+                    'Send this question, recent chat and relevant memories to Astra via Codex? '
+                    'The chat model will receive the findings for spoken delivery.')
+            review=begin_foreground('Review the question for '+task_label)
+            consent=action_ui.confirm_transfer(globals(),'Type T · '+task_label,prompt+'\n\n'+shown,owner)
+            if closing.is_set() or epoch!=chat_epoch or review is not foreground_cancel:return
+            if not consent or review.is_set():
+                if armed:cancel_astra()
+                update('Web search cancelled · No query sent to Codex Web' if web else
+                       'Astra cancelled · No question sent to Astra');return
+            if (field.get()!=submitted or shot is not pending_preview or live is not pending_live
+                    or astra_next!=armed or astra_pending
+                    or ((check_context or direct_image is not None) and not unchanged(screen_keys))
+                    or (web and not web_allowed())):
+                update(task_label+' cancelled · Request changed');return
+            update('Preparing '+task_label+'…')
     started=time.monotonic()
     stop()
     image=direct_image
-    grants=permission_generation.copy()
     try:
         if memory:context=memory.context(text,ident,include_history=not web)
         else:context={} if web else dict(history=history[-6:])
@@ -869,21 +1045,40 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         update('Chat deleted · Nothing sent. Review your request and try again.');return
     except sqlite3.Error:
         update('Could not read history. Check local storage.');return
-    data=dict(text=text[:900],astra=use_astra,web=web,local_screen=None,fast=fast.get(),**context)
-    if image is not None:data['_screen_allowed']=screen_allowed
-    selecting=not background_turn and image is None and len(text)<=900
+    data=dict(text=text,astra=use_astra,web=web,local_screen=None,fast=fast.get(),**context)
+    cancel=None
+    if check_context:
+        astra_next=False
+        astra_preflight=cancel=begin_foreground('Checking screen sharing…')
+        route_info.set('Astra  ·  Checking screen  ·  Click to cancel')
+    elif not background_turn:
+        cancel=begin_foreground('Looking at your screenshot…' if image else 'Thinking…')
+    def request_allowed():
+        return (not closing.is_set() and (cancel is None or not cancel.is_set())
+                and (background_turn or (epoch==chat_epoch and cancel is foreground_cancel)))
+    request_grant=action_policy.RequestGrant(web_allowed if web else request_allowed,chat_available=chat_available)
+    data['_request_allowed']=request_grant
+    if image is not None:
+        if not isinstance(screen_allowed,action_policy.ScreenGrant):
+            update('Screen request cancelled · Missing approval');return
+        screen_allowed=data['_screen_allowed']=request_grant.with_screen(screen_allowed)
+    selecting=not background_turn and image is None
     data['commands']=selecting
     data['allow_screen']=selecting
-    data['web_mode']=prefs.web_mode
+    data['web_mode']=search_mode
+    if background_turn:
+        data['_route_grant']=action_policy.RouteGrant(destination,text,request_grant)
     if (selecting or check_context) and pending_context:
         data['pending_screen']='attached preview' if shot is not None else 'local vision text available'
     if idle_context and not web and time.monotonic()-idle_context[0]<300:
         data['history']=[*data.get('history',[]),dict(reply=idle_context[1],en=idle_context[2])]
     idle_context=None
-    save_failed=threading.Event()
+    save_failed=False
     heard.config(text='You  ·  '+text[:65]+('…' if len(text)>65 else ''))
     def start_background():
         global astra_next,astra_pending,pending_label
+        if not request_allowed() or (check_context and cancel is not astra_preflight):
+            update(task_label+' cancelled');return
         astra_next=False
         astra_pending=True
         pending_label=task_label
@@ -893,56 +1088,119 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         update(task_label+' is working · You can keep chatting')
         threading.Thread(target=background,daemon=True).start()
         acknowledge('web' if web else 'astra')
-    if not background_turn:
-        if not astra_pending:
-            if image is not None:route_info.set(f'Screen image · {image.width} × {image.height}')
-            else:route_info.set('')
-        update('Looking at your screenshot…' if image else 'Thinking…',True)
-    def captions_ready(a):
-        en.config(text=a['en'],font=('Segoe UI',10 if len(a['en'])>100 else 12,'bold'))
-        ja.config(text=a['ja'])
-        status.config(text=f'Subtitles in {time.monotonic()-started:.1f}s  ·  Preparing audio…')
-    def notify(a):
-        if background_turn:return
-        events.put((captions_ready,a))
-    current_scene=None
+    if not background_turn and not astra_pending:
+        if image is not None:route_info.set(f'Screen image · {image.width} × {image.height}')
+        else:route_info.set('')
+    def check_result():
+        if web and not web_allowed():raise web_lookup.WebCancelled()
+        routing.check_permission(screen_allowed or request_grant)
+    def accept_reply(a,retry,deadline):
+        """Authorize captions, audio, clipboard state and history together."""
+        nonlocal save_failed
+        check_result()
+        if not memory or not isinstance(a,dict):return True
+        try:
+            if 'audio' in a:
+                memory.save(ident,data['text'],a,check=check_result,timeout=0)
+            else:
+                # Commands and subtitle-only responses have no INSERT to
+                # verify that their destination still exists.
+                memory.require_chat(ident,timeout=0)
+        except MissingChat as exc:
+            raise routing.RequestCancelled('Chat deleted · Request cancelled') from exc
+        except sqlite3.Error as exc:
+            # Never wait on another writer on Tk. Re-enter through the same
+            # delivery and authorization gates on every attempt.
+            code=getattr(exc,'sqlite_errorcode',0) & 0xff
+            if code in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):
+                # The screen proposal and its eventual answer each get their
+                # own retry window, starting with that result's first lock.
+                now=time.monotonic()
+                if deadline is None:deadline=now+3
+                if now<deadline:
+                    app.after(60,retry,a,deadline)
+                    return False
+            # A storage warning is appropriate only when we can still prove
+            # that this reply belongs to an existing conversation.
+            try:memory.require_chat(ident,timeout=0)
+            except sqlite3.Error as unavailable:
+                raise routing.RequestCancelled('Could not verify chat · Request cancelled') from unavailable
+            save_failed='audio' in a
+        return True
+    def request_reply(*images):
+        # Keep the partial result private until synthesis finishes. An audio
+        # failure can still deliver text through the same acceptance gate.
+        subtitles=None
+        def notify(a):
+            nonlocal subtitles
+            # Only already validated answer fields survive a speech failure.
+            # In particular, partial output can never be a command or audio.
+            subtitles=dict(en=a['en'],ja=a['ja'])
+            for key in ('route','findings','sources','searches'):
+                if key in a:subtitles[key]=a[key]
+        try:return engine.reply(data,*images,on_text=notify)
+        except (routing.RequestCancelled,routing.UncertainDelivery,web_lookup.WebCancelled):raise
+        except Exception:
+            if subtitles is None:raise
+            return subtitles
     def generate():
-        if current_scene is not None and not current_scene():raise routing.ScreenCancelled()
-        routing.check_screen(image,screen_allowed)
-        if image is None:a=engine.reply(data,on_text=notify)
+        routing.check_permission(screen_allowed or request_grant,sending=True)
+        if image is None:a=request_reply()
         else:
             with tempfile.TemporaryDirectory(prefix='TypeT-') as tmp:
                 f=Path(tmp)/'screen.png';image.save(f,compress_level=1)
-                a=engine.reply(data,f,on_text=notify)
-        if memory and a and 'audio' in a:
-            try:memory.save(ident,data['text'],a)
-            except sqlite3.Error:save_failed.set()
+                a=request_reply(f)
+        check_result()
         return a
     def handle_intent(a):
-        nonlocal image,screen_allowed,current_scene
         if epoch!=chat_epoch:return
-        if (field.get()!=submitted or permission_generation!=grants or prefs.web_mode!=search_mode
-                or shot is not pending_preview or live is not pending_live):
+        if field.get()!=submitted or shot is not pending_preview or live is not pending_live:
             update('Command cancelled · Request or permissions changed');return
         preflight=check_context and 'request_screen' in a and not data.get('_screen_allowed')
         if len(a)!=1 or not (data['commands'] or preflight):
             update('Unexpected command skipped.');return
         if 'command' in a:
             try:
-                operation,confirm=actions.interpret(a['command'],text,web_mode=search_mode)
+                operation,decision=actions.interpret(a['command'],text,web_mode=search_mode)
                 kind,arg=operation
+                if decision is action_policy.Decision.BLOCK:
+                    if kind=='web' and search_mode=='Blocked':
+                        update('Web search blocked · Settings → Permissions')
+                    else:
+                        label='Request' if kind in actions.ROUTES else 'Command'
+                        update(skipped_status(label,a['command']['decision']))
+                    return
                 if kind in actions.ROUTES:
-                    if confirm:
-                        update('Please explicitly request Astra or a web search.');return
+                    if kind=='astra' and pending_context and not unchanged(screen_keys):
+                        update('Astra cancelled · Screen permissions changed');return
+                    # An older model proposal cannot inherit a newly enabled web grant.
+                    if kind=='web' and not web_allowed():
+                        update('Web search cancelled · Check Settings → Permissions');return
+                    resolved=arg
+                    reference=a['command']['reference']
+                    if reference is not None:
+                        previous=next((row['user'] for row in reversed(data.get('history',[])) if 'user' in row),None)
+                        resolved=web_lookup.standalone(arg,previous,reference)
+                        if not resolved:
+                            update('What should I look up? Include the name in your search.');return
                     update('Routing your question…')
-                    submit(requested_route=kind)
-                else:action_ui.dispatch(globals(),operation,confirm=confirm)
+                    submit(requested_route=action_policy.RoutePlan(kind,arg,resolved,a['command']['decision']))
+                else:
+                    if not unchanged(action_policy.required_settings(kind)):
+                        update('Command cancelled · Permissions changed');return
+                    action_ui.dispatch(globals(),operation,confirm=decision is not action_policy.Decision.ALLOW,
+                                       submitted_target=submitted_target)
             except (ValueError,TypeError,tk.TclError,OSError):
                 update('Unsupported command · Please clarify the action and target.')
             return
-        try:mode=routing.screen_processing(a['request_screen'])
-        except ValueError:mode='clarify'
-        if sharing is action_policy.Decision.BLOCK or mode=='local_only':
+        try:
+            mode=routing.screen_processing(a['request_screen'])
+            sharing=action_policy.model_decision(a['request_screen']['decision'])
+        except ValueError:
+            update('May I send screen data to GPT? Please clarify. Nothing shared.');return
+        if sharing is action_policy.Decision.BLOCK:
+            update(actions.SCREEN_SKIPPED);return
+        if mode=='local_only':
             update(actions.SCREEN_SKIPPED)
             if pending_live is not None and pending_preview is None:read_scene()
             return
@@ -950,64 +1208,101 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             start_background();return
         if mode not in ('cloud','cloud_text') or (mode=='cloud_text' and (pending_preview is not None or pending_live is None)):
             update('May I send screen data to GPT? Please clarify. Nothing shared.');return
-        if prefs.permissions.get('look') not in ('Automatic','Ask first'):
+        if not unchanged(screen_keys):
+            update('Screen request cancelled · Permissions changed');return
+        if screen_mode is action_policy.Decision.BLOCK:
             update('Screen upload blocked · Settings → Permissions');return
         if pending_preview is None and mode=='cloud':
             if check_context:
                 update('Attach a preview to share an image with Astra.');return
-            try:action_ui.dispatch(globals(),('look',text))
+            try:action_ui.dispatch(globals(),('look',text),confirm=sharing is action_policy.Decision.ASK)
             except (OSError,tk.TclError,ValueError):update('Screen capture unavailable.')
             return
-        generation=action_ui.generation(globals(),('look',))
-        def approved():
-            return (action_ui.authorized(globals(),generation,('look',),True)
+        generation=action_ui.generation(globals(),screen_keys)
+        ask=action_policy.Decision.ASK in (sharing,screen_mode)
+        def active():
+            return (request_allowed() and action_ui.authorized(globals(),generation,screen_keys,ask)
                     and (pending_preview is not None or live is pending_live))
+        current_scene=None
         if pending_preview is None:
             refresh_scene(pending_live)
             if not scene:
                 update('Still reading locally. Press Send when the view is ready.');return
-            approved_scene=scene
+            approved_text,captured_at=scene
             approved_mark=latest[2] if latest else None
             def current_scene():
+                # Re-reading identical text does not grant extra time. A
+                # resolution reset invalidates observations from before it.
                 frame=latest
-                return (scene==approved_scene and time.monotonic()-approved_scene[1]<=SCENE_TTL
+                current=scene
+                return (current is not None and current[0]==approved_text
+                        and current[1]>=captured_at>=pending_live.since
+                        and time.monotonic()-captured_at<=SCENE_TTL
                         and (approved_mark is None or (frame is not None and not changed(approved_mark,frame[2]))))
-        if sharing is action_policy.Decision.ASK or (pending_preview is None and prefs.permissions['look']=='Ask first'):
+        approved=action_policy.ScreenGrant(active,current_scene)
+        verify_after=None
+        if ask:
             owner=pet.chat if globals().get('pet') and pet.active else app
             detail='attached preview' if pending_preview is not None else 'current screen description and OCR text'
-            consent=messagebox.askyesno('Type T · Screen sharing',f'Share the {detail} with GPT?',parent=owner,default='no')
+            consent=action_ui.confirm_transfer(globals(),'Type T · Screen sharing',f'Share the {detail} with GPT?',owner)
+            if pending_preview is None:verify_after=pending_live.capture_after
             if epoch!=chat_epoch:return
             if not consent:
                 update('Cancelled · No screen data sent');return
-        if not approved() or field.get()!=submitted or shot is not pending_preview:
-            update('Screen request cancelled.');return
-        if pending_preview is not None:
-            image=pending_preview
-            route_info.set(f'Screen image · {image.width} × {image.height}')
-        else:
-            # Tk may have processed new frames while the consent dialog was open.
-            if scene==approved_scene:refresh_scene(pending_live)
-            if not current_scene():
-                update('Screen changed or expired · Press Send to review again.');return
-            data['local_screen']=approved_scene[0]
-            route_info.set('Local vision · Text summary only')
-        screen_allowed=data['_screen_allowed']=approved
-        data['commands']=data['allow_screen']=False
-        if check_context:
-            start_background();return
-        update('Reading screen context…',True)
-        worker(generate,done,'Screen request failed.')
-    def done(a):
-        global audio,speech_track,phrase_captions,last_reply
+        def send_approved():
+            nonlocal image,screen_allowed
+            if epoch!=chat_epoch or closing.is_set():return
+            if verify_after is not None and approved() and (latest is None or latest[1]<=verify_after):
+                # Wait asynchronously for the first frame captured after
+                # dismissal. Never extend the original observation's lifetime.
+                if time.monotonic()-verify_after<2:
+                    app.after(40,send_approved);return
+                update('Screen check timed out · No screen data sent');return
+            if pending_preview is None and live is pending_live and current_scene():
+                refresh_scene(pending_live)
+            if not approved() or field.get()!=submitted or shot is not pending_preview:
+                update('Screen request cancelled · Check the view and permissions before sending again.');return
+            if pending_preview is not None:
+                image=pending_preview
+                route_info.set(f'Screen image · {image.width} × {image.height}')
+            else:
+                data['local_screen']=approved_text
+                route_info.set('Local vision · Text summary only')
+            screen_allowed=data['_screen_allowed']=request_grant.with_screen(approved)
+            data['commands']=data['allow_screen']=False
+            if check_context:
+                start_background();return
+            update('Reading screen context…',True)
+            worker(generate,done,'Screen request failed.')
+        send_approved()
+    def done(a,deadline=None):
+        if epoch!=chat_epoch or cancel is not foreground_cancel:return
+        try:
+            if not accept_reply(a,done,deadline):return
+        except routing.RequestCancelled as exc:
+            update(str(exc));return
         if 'command' in a or 'request_screen' in a:
             handle_intent(a);return
-        last_reply=a['en']
-        phrase_captions=a.get('captions',[])
+        present(a)
+    def present(a):
+        global audio,speech_track,phrase_captions,last_reply
+        # Publish text and replay state together, even when synthesis failed.
+        audio=a.get('audio')
         speech_track=a.get('speech_track')
+        phrase_captions=a.get('captions',[])
+        last_reply=a['en']
+        caption(a)
+        if audio is None:
+            # start_background freed the entry for the next question. Only
+            # restore the original draft if that space is still available.
+            if (background_turn and epoch==chat_epoch and screen_question is None
+                    and not field.get() and shot is None):
+                field.insert(0,submitted)
+            voice_label.config(text='Subtitles only')
+            update('Subtitles only · Speech unavailable.');return
         if not memory:
             history.append(dict(user=data['text'],reply=a['ja'],en=a['en']));del history[:-6]
         voice_label.config(text='Auto voice  ·  '+('Mixed' if len(phrase_captions)>1 else a.get('delivery','calm').capitalize()))
-        audio=a['audio']
         if on_screen_success:on_screen_success()
         if not background_turn:
             preview(None)
@@ -1018,17 +1313,25 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         if replay['text']=='Stop':
             mode=a.get('route','Luna')
             status.config(text=f'{mode}  ·  Voice ready in {time.monotonic()-started:.1f}s')
-        if save_failed.is_set() or not memory:
+        if save_failed or not memory:
             messagebox.showwarning('Type T memory','This reply could not be saved. Check local storage.')
-    def arrive(a):
+    def arrive(a,deadline=None):
         global astra_pending,astra_notes
-        if (memory and memory.chat!=ident) or (not memory and epoch!=chat_epoch):
+        selected=memory.chat==ident if memory else epoch==chat_epoch
+        # Text-only Astra can finish in its original saved chat. Web and
+        # screen grants belong exclusively to the active conversation.
+        if not selected and (not memory or web or screen_allowed is not None):
             astra_pending=False
             return
-        if busy or stream is not None or speech is not None or app.grab_current():
-            app.after(250,arrive,a);return
+        # A ttk popdown owns a Tcl grab without a corresponding Python widget.
+        if selected and (busy or stream is not None or speech is not None or app.tk.call('grab','current',app)):
+            app.after(250,arrive,a,deadline);return
+        try:
+            if not accept_reply(a,arrive,deadline):return
+        except (routing.RequestCancelled,web_lookup.WebCancelled) as error:a=error
         astra_pending=False
-        if isinstance(a,routing.ScreenCancelled):
+        if not selected:return
+        if isinstance(a,(routing.RequestCancelled,web_lookup.WebCancelled)):
             route_info.set(task_label+' · Cancelled')
             status.config(text=str(a));return
         if isinstance(a,routing.UncertainDelivery):
@@ -1046,13 +1349,12 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             route_info.set(a.get('route','Astra')+'  ·  View notes')
             footer.config(text='Astra notes  ·  '+mic_hint+'  ·  VOICEVOX:ナースロボ＿タイプＴ',cursor='hand2')
         heard.config(text=task_label+'  ·  '+text[:65])
-        caption(a)
-        done(a)
+        present(a)
         if globals().get('pet') and pet.active:
             pet.opened=True;pet.show_chat()
     def background():
         try:a=generate()
-        except (routing.UncertainDelivery,routing.ScreenCancelled) as error:
+        except (routing.UncertainDelivery,routing.RequestCancelled,web_lookup.WebCancelled) as error:
             events.put((arrive,error))
             return
         except Exception:a=None
@@ -1060,9 +1362,8 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
     if check_context:
         def check_sharing():
             prompt=json.dumps(dict(current=request_text,pending_screen=data['pending_screen']),ensure_ascii=False)
-            decision,_=routing.deliver(engine.cli,prompt,None,data['fast'],allow_screen=True,context_check=True)
+            decision,_=routing.deliver(engine.cli,prompt,None,data['fast'],allow_screen=True,context_check=True,grant=request_grant)
             return dict(request_screen=decision)
-        update('Checking screen sharing…',True)
         worker(check_sharing,done,'Screen request failed.')
     elif background_turn:start_background()
     else:worker(generate,done,'Reply failed. Check your connection and sign-in.')
@@ -1090,9 +1391,9 @@ def record(cancel=False):
         recording_prefs=prefs
         consent=cloud_generation
         def cloud_allowed():
-            return (consent==cloud_generation and prefs.cloud_voice and
+            return (not closing.is_set() and consent==cloud_generation and prefs.cloud_voice and
                     (not recording_prefs.cloud_vocabulary or prefs.cloud_vocabulary))
-        recognition_cancel=token=threading.Event()
+        recognition_cancel=token=foreground_cancel
         def decode():
             buf=io.BytesIO()
             with wave.open(buf,'wb') as w:
@@ -1122,7 +1423,7 @@ def record(cancel=False):
             if prefs.review_acronyms and engine.VSR_VARIANT.search(t):
                 status.config(text='Did you mean VSR? Click here to replace or Send to keep.')
                 return
-            if shot is None and prefs.auto_send:submit()
+            if shot is None and prefs.auto_send:submit(auto_sent=True)
         worker(listen,ready,'Could not understand the recording.');return
 
     if field.get().strip():
@@ -1136,7 +1437,7 @@ def record(cancel=False):
     except Exception:
         if stream is not None:stream.close()
         stream=None;update('Check your microphone permission or type below.');return
-    update(f'Listening…  ·  Speak now  ·  {prefs.maximum} s max',True)
+    begin_foreground(f'Listening…  ·  Speak now  ·  {prefs.maximum} s max')
     sending=shot is None and prefs.auto_send
     mic.config(text='Finish + send' if sending else 'Finish',state='normal')
     origin=stream
@@ -1173,14 +1474,7 @@ def toggle_mic(event=None):
     return 'break'
 
 def escape(event=None):
-    global typing_timer
-    if typing_timer is not None:
-        app.after_cancel(typing_timer);typing_timer=None;update('Typing cancelled')
-    elif stream is not None:record(cancel=True)
-    elif recognition_cancel is not None:
-        engine.cancel_transcription(recognition_cancel)
-        update('Cancelling transcription…',True)
-    else:end_live()
+    if not cancel_pending():end_live()
     return 'break'
 def close():
     global idle_ticket
@@ -1264,7 +1558,7 @@ def idle_due():
     topic=idle_topics.pop()
     recent=idle_recent.copy()
     def generate_idle():
-        try:answer=engine.idle_line(topic,recent)
+        try:answer=engine.idle_line(topic,recent,grant=lambda:not closing.is_set() and ticket==idle_ticket)
         except Exception:answer=None
         events.put((deliver_idle,answer))
     threading.Thread(target=generate_idle,daemon=True).start()
@@ -1275,7 +1569,8 @@ restart_idle()
 hotkey=prefs.register(mic_pressed)
 mic_hint=prefs.hint(hotkey)
 def invalidate_requests(new,keys):
-    global cloud_generation
+    global cloud_generation,web_generation
+    if prefs.web_mode!=new.web_mode:web_generation+=1
     for key in keys:
         if prefs.permissions.get(key)!=new.permissions.get(key):permission_generation[key]+=1
     if (prefs.cloud_voice,prefs.cloud_vocabulary,prefs.vocabulary)!=(new.cloud_voice,new.cloud_vocabulary,new.vocabulary):

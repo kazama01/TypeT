@@ -15,9 +15,22 @@ def generation(g,required):
     return g['chat_epoch'],tuple(g['permission_generation'][key] for key in required)
 
 def authorized(g,epoch,required,confirmed):
-    permissions=g['prefs'].permissions
-    allowed=('Automatic','Ask first') if confirmed else ('Automatic',)
-    return generation(g,required)==epoch and all(permissions.get(k) in allowed for k in required)
+    mode=action_policy.configured(required,g['prefs'].permissions)
+    return (not g['closing'].is_set() and generation(g,required)==epoch
+            and (mode is action_policy.Decision.ALLOW or (confirmed and mode is action_policy.Decision.ASK)))
+
+def confirm_transfer(g,title,prompt,owner):
+    """Keep transfer confirmations out of Local Vision, even on errors."""
+    token=g.get('live')
+    if token is not None:
+        already_paused=getattr(token,'capture_after',0)==float('inf')
+        token.capture_after=float('inf')
+    try:
+        return messagebox.askyesno(title,prompt,parent=owner,default='no')
+    except tk.TclError:return False
+    finally:
+        # Reject queued frames sampled before or during this dialog.
+        if token is not None and not already_paused:token.capture_after=time.monotonic()
 
 def _grab_image(deadline,allowed):
     return isolated.run('capture',[],deadline,allowed,allowed)
@@ -124,7 +137,8 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
             g['update']('Screen capture cleanup failed · Nothing sent.')
             return
         if changed.is_set():
-            g['update']('Type T window opened during capture · Nothing sent.')
+            g['update']('Type T window opened during capture · Nothing sent.' if allowed()
+                        else 'Screen capture cancelled · Nothing sent.')
             return
         if not allowed():
             g['update']('Command cancelled · Chat or permissions changed')
@@ -176,19 +190,38 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
 def _uia_call(operation,args,deadline,allowed,begin):
     return isolated.run(operation,args,deadline,allowed,begin)
 
-def _dispatch_click(g,ask,finish):
+def pointer_target(root):
+    """Local native identity only. Do not send it to the intent model."""
+    try:
+        point=root.winfo_pointerxy()
+        return point,actions.native_window(point)
+    except (OSError,tk.TclError):
+        return None,None
+
+def pin_click(g,ready):
+    """Resolve an explicit click locally before history access or routing."""
+    draft=g['field'].get()
+    live=g.get('live')
+    cancel=g['begin_foreground']('Checking control…')
+    def pinned(target):
+        if g['field'].get()!=draft or g['shot'] is not None or g.get('live') is not live:
+            g['update']('Request changed · Click cancelled');return
+        g['update']('Checking desktop command…')
+        ready(target)
+    _dispatch_click(g,True,pinned,cancel,inspect_only=True)
+
+def _dispatch_click(g,ask,finish,cancel=None,submitted_target=None,*,inspect_only=False):
     root=g['app']
-    point=root.winfo_pointerxy()
-    # Pin the window now, before the asynchronous UIA lookup can see a
-    # different control covering the same coordinates.
-    native=actions.native_window(point)
+    point,native=pointer_target(root)
     epoch=generation(g,('click',))
     def update(message):
         if g['chat_epoch']==epoch[0]:g['update'](message)
     if not native:
         update('Could not verify the window under the pointer. Click cancelled.');return
+    if submitted_target is not None and (point!=submitted_target[0] or native!=submitted_target[1][:4]):
+        update('Pointer or window changed · Click cancelled');return
     def valid(confirmed):
-        return authorized(g,epoch,('click',),confirmed)
+        return (cancel is None or not cancel.is_set()) and authorized(g,epoch,('click',),confirmed)
     def bounded(operation,args,done,confirmed=False):
         # A UI Automation provider may block indefinitely. Never wait for it
         # on Tk, or allow a late lookup to authorize a fresh invocation.
@@ -263,12 +296,20 @@ def _dispatch_click(g,ask,finish):
         if not valid(confirmed):
             update('Click cancelled');return
         bounded('click',[point,target,confirmed],complete,confirmed)
-    def inspected(target):
+    def inspected(raw):
         confirm=ask or g['prefs'].permissions.get('click')=='Ask first'
-        if not target or not valid(confirm):
+        # Freeze the helper's JSON arrays, including the UIA runtime ID.
+        try:
+            handle,window,pid,title,(runtime,kind,automation_id,name)=raw
+            target=handle,window,pid,title,(tuple(runtime),kind,automation_id,name)
+        except (TypeError,ValueError):
+            target=None
+        if not target or not runtime or not name or not valid(confirm):
             update('Could not verify the control under the pointer. Click cancelled.');return
-        if tuple(target[:4])!=native:
+        if target[:4]!=native or (submitted_target is not None and target!=submitted_target[1]):
             update('Target changed · Click cancelled');return
+        if inspect_only:
+            finish((point,target));return
         if confirm:
             pet=g.get('pet')
             owner=pet.chat if pet and pet.active else root
@@ -294,7 +335,7 @@ def copy_text(text):
     try:Clipboard.flush()
     except OSError:pass  # Already published. Windows may still need the app to stay open.
 
-def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
+def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False,submitted_target=None):
     kind,arg=command
     root=g['app']
     pet=g.get('pet')
@@ -302,33 +343,27 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
     owner=pet.chat if floating else root
     field=g['field']
     update=g['update']
-    if kind=='look':
-        decision=action_policy.screen(arg)
-        if decision is action_policy.Decision.BLOCK:
-            update(actions.SCREEN_SKIPPED);return
-        confirm=confirm or decision is action_policy.Decision.ASK
     if kind=='unsupported':
         update('App unavailable · See Settings → Permissions → Command examples')
         return
-    required=('open','copy') if kind=='handoff' else (kind,)
+    required=action_policy.required_settings(kind)
     epoch=generation(g,required)
-    modes=[g['prefs'].permissions.get(k,'Blocked') for k in required]
-    mode=max(modes,key=actions.LEVELS.index)
+    mode=action_policy.configured(required,g['prefs'].permissions)
     label='Skydive handoff' if kind=='handoff' else actions.ACTIONS[kind][0]
-    if mode not in ('Automatic','Ask first'):
+    if mode is action_policy.Decision.BLOCK:
         update(label+' blocked · Settings → Permissions')
         return
     if g['shot'] is not None and kind!='save':
         update('Remove the attached preview before using desktop commands.')
         return
     g['stop']()
-    update('Checking desktop command…',True)
-    ask=confirm or mode=='Ask first'
+    cancel=g['begin_foreground']('Checking desktop command…')
+    ask=confirm or mode is action_policy.Decision.ASK
     # Modal dialogs pump Tk events. A different chat may now own the input
     # lock, or the original permission may have been revoked while waiting.
     def still_current():
         if g['chat_epoch']!=epoch[0]:return False
-        if authorized(g,epoch,required,ask):return True
+        if not cancel.is_set() and authorized(g,epoch,required,ask):return True
         update('Command cancelled · Permissions changed')
         return False
     if kind=='find':
@@ -355,11 +390,14 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
     }
     prompt=details.get(kind,label)+('\n\n'+arg if arg else '')
     if kind!='click' and ask:
-        approved=messagebox.askyesno('Type T · '+label,prompt,parent=owner,default='no')
+        if kind=='look':
+            approved=confirm_transfer(g,'Type T · '+label,prompt,owner)
+        else:
+            approved=messagebox.askyesno('Type T · '+label,prompt,parent=owner,default='no')
         if not still_current():return
         if not approved:update('Cancelled · Nothing sent');return
     def allowed():
-        return authorized(g,epoch,required,ask)
+        return not cancel.is_set() and authorized(g,epoch,required,ask)
     def cancelled():
         update('Command cancelled · Chat or permissions changed')
     if kind!='click' and not allowed():cancelled();return
@@ -397,7 +435,7 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
             else:
                 update('Screen ready')
                 g['submit'](direct_image=im,screen_question=arg or 'What do you see on my screen?',
-                            on_screen_success=clear_submitted,screen_allowed=allowed)
+                            on_screen_success=clear_submitted,screen_allowed=action_policy.ScreenGrant(allowed))
         capture_hidden(g,windows,g['prefs'].manual_scale if kind=='look' else None,captured,allowed=allowed)
     elif kind in ('handoff','open'):
         key='skydive' if kind=='handoff' else arg
@@ -494,7 +532,9 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
             else:finish('Added to Documents / Type T / Notes.txt')
         g['worker'](lambda:actions.append_note(arg,allowed),saved_note,'Could not save note.')
     elif kind=='click':
-        _dispatch_click(g,ask,finish)
+        # Unrecognized wording can still propose a click. Without a target
+        # from submission, the user must first approve the current control.
+        _dispatch_click(g,ask or submitted_target is None,finish,cancel,submitted_target)
     elif kind=='type':
         def inserted(sent):
             if sent is None:update('Edit outcome unknown · Check Notepad before retrying.')

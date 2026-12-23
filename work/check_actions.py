@@ -1,8 +1,10 @@
 from pathlib import Path
+import json
 import sys
 import psutil
 exec(Path('check_preferences.py').read_text(encoding='utf8').split('try:\n    w=preferences')[0])
 from unittest.mock import ANY,Mock,patch
+from action_policy import Decision
 from PIL import Image
 base=Path(scratch.name)
 actions.folder=lambda name:base/name
@@ -116,6 +118,7 @@ verify_editor()
 verify_click_guards()
 actions.window_info=Mock(return_value=(1,2,3,'Test window',((1,2),50000,'button','Test')))
 actions.native_window=Mock(return_value=actions.window_info.return_value[:4])
+app.winfo_pointerxy=Mock(return_value=(10,20))
 actions.click=Mock(return_value=True)
 def mock_provider(operation,args,deadline,allowed,begin):
     if operation=='inspect':return actions.window_info(*args)
@@ -151,12 +154,18 @@ def refused_clipboard(failure):
                 assert clipboard.content is old
     return patch.object(action_ui,'copy_text',attempt)
 sent=[]
+def proposal_for(name,argument,evidence,*,intent='direct',decision='proceed'):
+    return dict(action=name,argument=argument,evidence=evidence,intent=intent,decision=decision,reference=None)
+
+def screen_reply(decision='proceed',processing='cloud'):
+    return dict(request_screen=dict(processing=processing,allow_upload=processing=='cloud',decision=decision))
+
 def reply(data,image=None,on_text=None):
     if image is None:
         assert data['commands'] and data['local_screen'] is None
         text=data['text']
-        if text.startswith('Look at my screen'):
-            return dict(request_screen=dict(processing='cloud',allow_upload=True))
+        if text=='Look at my screen':return screen_reply()
+        if text=='Look at my screen and open Rider':return screen_reply('confirm')
         # Recorded tool replies for the permission and cancellation scenarios.
         fixtures={v[2]:(k,{'open':'rider','volume':'down','find':'PlayerController','type':'hello',
                            'note':'buy milk'}.get(k,'')) for k,v in actions.ACTIONS.items()}
@@ -165,7 +174,7 @@ def reply(data,image=None,on_text=None):
                          'Ask Skydive to keep this task for retry':('handoff','keep this task for retry')})
         fixtures.update({'Add a note '+payload:('note',payload) for payload in ('hello','private','retry later')})
         name,arg=fixtures[text]
-        return dict(command=dict(action=name,argument=arg,intent='direct',evidence=text))
+        return dict(command=proposal_for(name,arg,text))
     assert not data['commands'] and not data['allow_screen']
     sent.append((data['text'],Image.open(image).size))
     return engine.render_reply([dict(ja='こんにちは。',en='Open Rider',delivery='calm')],on_text)
@@ -215,59 +224,78 @@ try:
         assert 'Could not open' in status['text'] and field.get()=='keep this draft'
     for kind,question in [('type','Please write the words AbC-123 in Notepad'),
                           ('note','JOT this down: AbC-123'),('handoff','Send to Skydive: AbC-123')]:
-        args=dict(action=kind,argument='AbC-123',intent='direct',evidence=question)
-        assert actions.interpret(args,question)==((kind,'AbC-123'),False)
+        args=proposal_for(kind,'AbC-123',question)
+        assert actions.interpret(args,question)==((kind,'AbC-123'),Decision.ALLOW)
+        assert actions.interpret(dict(args,decision='confirm'),question)[1] is Decision.ASK
         for bad in (dict(argument='abc-123'),dict(evidence='from history'),dict(intent='maybe'),
-                    dict(action='shell'),dict(argument='x\\ny'),dict(extra='unexpected')):
+                    dict(decision='maybe'),dict(action='shell'),dict(argument='x\ny'),dict(extra='unexpected')):
             try:actions.interpret({**args,**bad},question)
             except ValueError:pass
             else:raise AssertionError('Invalid proposal accepted')
+        for missing in ('decision','reference'):
+            try:actions.interpret({k:v for k,v in args.items() if k!=missing},question)
+            except ValueError:pass
+            else:raise AssertionError('Incomplete proposal accepted')
     current='What is the latest Unity version?'
-    search_proposal=dict(action='web',argument='',intent='direct',evidence=current)
-    assert actions.interpret(search_proposal,current)[1]
-    assert not actions.interpret(search_proposal,current,web_mode='Automatic')[1]
-    for kind,question,excerpt in [('save','How do I use Notepad?','Notepad'),
-                                  ('save','Can you describe the picture?','picture'),
-                                  ('save','Where is my screenshot?','screenshot'),
-                                  ('save','How do I take a screenshot?','take a screenshot'),
-                                  ('copy','What does this do?','this'),
-                                  ('click','That looks great.','That'),
-                                  ('web','Do not search the web','search the web'),
-                                  ('astra','Do not ask Astra','ask Astra'),
-                                  ('web','If you search online, how much is it?','search online')]:
-        proposal=dict(action=kind,argument='',intent='direct',evidence=excerpt)
-        assert actions.interpret(proposal,question)[1]
+    search_proposal=proposal_for('web',current,current,intent='implied')
+    assert actions.interpret(search_proposal,current)[1] is Decision.BLOCK
+    for mode in ('Ask first','Automatic'):
+        assert actions.interpret(search_proposal,current,web_mode=mode)==(('web',current),Decision.ASK)
+    for kind,question in [('web','Look online for the latest Unity version'),
+                          ('astra','Ask Astra about the latest Unity version')]:
+        proposal=proposal_for(kind,'the latest Unity version',question)
+        assert actions.interpret(proposal,question)==((kind,proposal['argument']),Decision.ASK)
+        if kind=='web':
+            assert actions.interpret(proposal,question,web_mode='Blocked')[1] is Decision.BLOCK
+        for changed in (('','Unity 7') if kind=='web' else ('Unity 7',)):
+            try:actions.interpret(dict(proposal,argument=changed),question)
+            except ValueError:pass
+            else:raise AssertionError('Invalid route payload accepted')
+    # Hold, refusal and clarification cannot dispatch or open a review,
+    # even when the proposed action is otherwise enabled.
+    for kind,question,decision in [('save','How do I use Notepad?','clarify'),
+                                   ('save','Can you describe the picture?','clarify'),
+                                   ('save','Where is my screenshot?','clarify'),
+                                   ('save','How do I take a screenshot?','clarify'),
+                                   ('copy','What does this do?','clarify'),
+                                   ('click','That looks great.','hold'),
+                                   ('web','Do not search the web','deny'),
+                                   ('astra','Do not ask Astra','deny'),
+                                   ('web','If you search online, how much is it?','hold'),
+                                   ('open','Do not open Notepad.','deny')]:
+        proposal=proposal_for(kind,'notepad' if kind=='open' else '',question,decision=decision)
+        assert actions.interpret(proposal,question)[1] is Decision.BLOCK
         with patch.object(engine,'reply',return_value=dict(command=proposal)) as model, \
-             patch.object(action_ui,'capture_hidden') as capture,patch.object(messagebox,'askyesno',return_value=False):
+             patch.object(action_ui,'dispatch') as dispatch,patch.object(messagebox,'askyesno',return_value=False) as prompt:
             run(question);idle()
-            assert not astra_pending and model.call_count==1
-            capture.assert_not_called()
-    with patch.object(engine,'reply',return_value=dict(command=dict(action='open',argument='Notepad',
-                                                                      intent='direct',evidence='open Notepad'))):
-        for question in ('Do not open Notepad.', 'What does this window say?'):
-            messagebox.askyesno.reset_mock()
-            run(question);idle()
-            assert not actions.launch.called
-    # Force wrong model proposals under Automatic. Unrelated words outside
-    # the evidence must not authorize their targets or direction.
+            assert not astra_pending and not astra_next and field.get()==question
+            model.assert_called_once()
+            dispatch.assert_not_called()
+            prompt.assert_not_called()
+    with patch.object(engine,'reply',return_value=dict(command=proposal_for('open','notepad','open Notepad'))):
+        run('What does this window say?');idle()
+        assert 'Unsupported command' in status['text']
+        actions.launch.assert_not_called()
+    # A partial quote requires review even on proceed. A complete quote
+    # never overrides the model's request to confirm the intended action.
     applications='Open Notepad. Tell me what Calculator does.'
     sound='Turn the volume down while I catch up on email.'
-    for name,target,text,quote in [
-            ('open','notepad','Why should I open Notepad?','open Notepad'),
-            ('save','','Ask me before you take a screenshot','take a screenshot'),
-            ('note','Tuesday','Add a note buy milk. My appointment is Tuesday','Add a note buy milk'),
+    for name,target,text,quote,decision in [
+            ('open','notepad','Why should I open Notepad?','open Notepad','confirm'),
+            ('save','','Ask me before you take a screenshot','take a screenshot','confirm'),
+            ('note','Tuesday','Add a note buy milk. My appointment is Tuesday','Add a note buy milk','proceed'),
             ('note','buy milk. My appointment is Tuesday','Add a note buy milk. My appointment is Tuesday',
-             'Add a note buy milk. My appointment is Tuesday'),
-            ('open','notepad',applications,'Open Notepad'),
-            ('volume','down',sound,'Turn the volume down'),
-            ('open','calculator',applications,'Open Notepad'),
-            ('open','calculator',applications,applications),
-            ('volume','up',sound,'Turn the volume down'),
-            ('volume','up',sound,sound),
-            ('volume','down','Should I turn the volume up or down?','turn the volume up or down'),
-            ('save','','Take a look at my screen','Take a look at my screen')]:
-        proposal=dict(action=name,argument=target,intent='direct',evidence=quote)
-        assert actions.interpret(proposal,text)[1]
+             'Add a note buy milk. My appointment is Tuesday','confirm'),
+            ('open','notepad',applications,'Open Notepad','proceed'),
+            ('volume','down',sound,'Turn the volume down','proceed'),
+            ('open','calculator',applications,'Open Notepad','proceed'),
+            ('open','calculator',applications,applications,'confirm'),
+            ('volume','up',sound,'Turn the volume down','proceed'),
+            ('volume','up',sound,sound,'confirm'),
+            ('volume','down','Should I turn the volume up or down?','turn the volume up or down','confirm'),
+            ('save','','Take a look at my screen','Take a look at my screen','confirm')]:
+        proposal=proposal_for(name,target,quote,decision=decision)
+        assert actions.interpret(proposal,text)[1] is Decision.ASK
         with patch.object(engine,'reply',return_value=dict(command=proposal)), \
              patch.object(messagebox,'askyesno',return_value=False) as prompt, \
              patch.object(action_ui,'capture_hidden') as capture,patch.object(actions,'append_note') as note:
@@ -277,19 +305,22 @@ try:
             capture.assert_not_called()
             actions.launch.assert_not_called()
             actions.volume.assert_not_called()
-    for name,target,text,quote in [
-            ('open','notepad','Open Notepad','Open Notepad'),
-            ('open','chrome','Launch Google Chrome','Launch Google Chrome'),
-            ('volume','down','Turn the volume down','Turn the volume down'),
-            ('save','','Take a screenshot','Take a screenshot')]:
-        proposal=dict(action=name,argument=target,intent='direct',evidence=quote)
-        assert actions.interpret(proposal,text)==((name,target),False)
-    # Unusual phrasing remains usable. Automatic requires the target too.
+    for name,target,text in [
+            ('open','notepad','Open Notepad'),
+            ('open','chrome','Launch Google Chrome'),
+            ('open','chrome','Buka peramban Google sekarang.'),
+            ('volume','down','Turn the volume down'),
+            ('save','','Take a screenshot')]:
+        proposal=proposal_for(name,target,text)
+        assert actions.interpret(proposal,text)==((name,target),Decision.ALLOW)
+        assert actions.interpret(dict(proposal,intent='implied'),text)[1] is Decision.ASK
+    # The model can resolve unusual phrasing and ask for confirmation.
     question='Rider would be perfect for this. Fire it up, please.'
-    assert actions.interpret(dict(action='open',argument='rider',intent='direct',evidence='Fire it up'),question)[1]
-    with patch.object(engine,'reply',return_value=dict(command=dict(action='open',argument='rider',
-              intent='direct',evidence=question))),patch.object(actions,'launch') as launch, \
-         patch.object(messagebox,'askyesno',return_value=True) as consent:
+    assert actions.interpret(proposal_for('open','rider','Fire it up'),question)[1] is Decision.ASK
+    resolved=proposal_for('open','rider',question)
+    assert actions.interpret(resolved,question)==(('open','rider'),Decision.ALLOW)
+    with patch.object(engine,'reply',return_value=dict(command=dict(resolved,decision='confirm'))), \
+         patch.object(actions,'launch') as launch,patch.object(messagebox,'askyesno',return_value=True) as consent:
         run(question);idle()
         consent.assert_called_once()
         launch.assert_called_once_with('rider',ANY)
@@ -299,7 +330,7 @@ try:
     def delayed_intent(data,on_text):
         started.set()
         assert resume_intent.wait(3)
-        return dict(command=dict(action='open',argument='rider',intent='direct',evidence=question))
+        return dict(command=proposal_for('open','rider',question))
     with patch.object(engine,'reply',delayed_intent),patch.object(actions,'launch') as launch:
         run(question)
         assert started.is_set() and busy
@@ -311,6 +342,11 @@ try:
         launch.assert_not_called()
         assert 'cancelled' in status['text']
     with patch.object(engine,'reply') as model,patch.object(actions,'volume') as volume:
+        with patch.object(messagebox,'askyesno',return_value=False) as ask:
+            pet.entryvar.set('/volume up');submit(auto_sent=True);idle()
+            ask.assert_called_once()
+            volume.assert_not_called()
+            assert field.get()=='/volume up'
         run('/volume up')
         volume.assert_called_once_with('up')
         model.assert_not_called()
@@ -324,32 +360,70 @@ try:
             assert 'Could not copy' in status['text'] and field.get()=='Copy that to my clipboard'
             assert not busy and all(str(w['state'])=='normal' for w in (field,send,mic,clear))
     copied.reset_mock()
-    run('Copy that to my clipboard')
+    # Ordinary messages should not collect the window under the pointer.
+    with patch.object(action_ui,'pointer_target') as snapshot:
+        run('Copy that to my clipboard')
+        snapshot.assert_not_called()
     run('Turn down the volume');actions.volume.assert_called_once_with('down')
     # The helper returns JSON arrays. A covering window can expose a button
     # with the very same title and UIA identity at the same coordinates.
     original_target=list(actions.window_info.return_value)
-    with patch.object(actions,'native_window',return_value=None),patch.object(actions,'window_info') as inspect:
+    with patch.object(actions,'native_window',return_value=None),patch.object(actions,'window_info') as inspect, \
+         patch.object(engine,'reply') as model:
         run('Click that button');idle()
         inspect.assert_not_called()
+        model.assert_not_called()
         assert 'cancelled' in status['text']
+    with patch.object(actions,'window_info',return_value=None),patch.object(engine,'reply') as model:
+        run('Click that button');idle()
+        model.assert_not_called()
+        assert 'cancelled' in status['text'] and field.get()=='Click that button'
+    # A delayed model selection must not retarget a click, even if both
+    # buttons have the same title, automation ID, position and window.
+    for change in ('point','window','runtime','label','unavailable'):
+        entered=threading.Event();resume=threading.Event()
+        target=json.loads(json.dumps(original_target))
+        def delayed_click(data,**kwargs):
+            assert 'Test window' not in repr(data)
+            entered.set()
+            assert resume.wait(4)
+            return dict(command=proposal_for('click','',data['text']))
+        with patch.object(app,'winfo_pointerxy',return_value=(10,20)) as cursor, \
+             patch.object(actions,'native_window',return_value=tuple(original_target[:4])) as native, \
+             patch.object(engine,'reply',delayed_click),patch.object(actions,'window_info',return_value=target) as inspect:
+            pet.entryvar.set('Click that button');pet.send_text()
+            try:
+                deadline=time.monotonic()+2
+                while not entered.is_set() and time.monotonic()<deadline:pump(.02)
+                assert entered.is_set()
+                native.assert_called_once_with((10,20))
+                inspect.assert_called_once_with((10,20))
+                if change=='point':cursor.return_value=(11,20)
+                if change=='window':native.return_value=(8,9,*original_target[2:4])
+                if change=='runtime':target[4][0][-1]+=1
+                if change=='label':target[4][-1]='Replacement'
+                if change=='unavailable':inspect.return_value=None
+            finally:
+                resume.set();idle()
+            assert inspect.call_count==(1 if change in ('point','window') else 2)
+            assert 'cancelled' in status['text'],status['text']
     snapshots=[]
     def covered_before_inspection(point):
         snapshots.append((point,actions.native_window.call_count))
+        if len(snapshots)==1:return original_target
         actions.native_window.return_value=(8,9,*original_target[2:4])
         return [*actions.native_window.return_value,original_target[4]]
     with patch.object(actions,'native_window',return_value=tuple(original_target[:4])), \
          patch.object(actions,'window_info',side_effect=covered_before_inspection) as inspect:
         run('Click that button');idle()
-        inspect.assert_called_once()
-        assert snapshots==[(inspect.call_args.args[0],1)]
-        actions.native_window.assert_called_once_with(snapshots[0][0])
+        assert snapshots==[((10,20),1),((10,20),2)],(snapshots,status['text'])
+        assert [call.args[0] for call in actions.native_window.call_args_list]==[snapshots[0][0]]*2
         assert 'cancelled' in status['text']
     actions.click.assert_not_called()
-    # Simulate Tk refusing the inspection timeout, the handoff delay, or
+    # Simulate Tk refusing either inspection timeout, the handoff delay, or
     # the invocation timeout. Each failure must leave the next click usable.
     schedule=app.after
-    for fail_at in (1,2,3):
+    for fail_at in (1,2,3,4):
         scheduled=[]
         def fail_timer(ms,callback=None,*args):
             if getattr(callback,'__name__','') in ('settle','perform'):
@@ -358,7 +432,7 @@ try:
             return schedule(ms,callback,*args)
         with patch.object(app,'after',fail_timer):
             run('Click that button');idle()
-        assert scheduled==['settle','perform','settle'][:fail_at]
+        assert scheduled==['settle','settle','perform','settle'][:fail_at]
         assert 'Click cancelled' in status['text'] and not action_ui._uia_slot.locked()
         assert not busy and all(str(w['state'])=='normal' for w in (field,send,mic,clear))
         actions.click.assert_not_called()
@@ -379,7 +453,7 @@ try:
          patch.object(actions,'click',lambda p,t,confirmed,begin:slow(False)):
         app.after(10,heartbeat)
         run('Click that button');idle()
-        assert 1 in beats and 2 in beats and threading.get_ident() not in workers
+        assert {1,2,3}<=set(beats) and threading.get_ident() not in workers
         assert 'cancelled' in status['text']
     with patch.object(actions,'click',return_value=None) as uncertain:
         run('Click that button');idle()
@@ -473,6 +547,45 @@ try:
     def change_mode(key,mode):
         global prefs
         prefs=replace(original,permissions={**original.permissions,key:mode})
+    # The local save confirmation is independent of the upload setting.
+    # Verify the entire round trip with a synthetic screen, including
+    # separate refusals of sharing and storage.
+    for phrase in ('Take a screenshot but do not upload it','Save a screenshot locally',
+                   'Take a screenshot but do not access the internet'):
+        proposed=dict(command=proposal_for('save','',phrase,decision='confirm'))
+        with patch.object(engine,'reply',return_value=proposed) as model, \
+             patch.object(actions,'save_image',return_value=base/'screen.png') as save, \
+             patch.object(action_ui,'_grab_image',return_value=fake) as grab, \
+             patch.object(messagebox,'askyesno',return_value=True) as review:
+            change_mode('look','Blocked')
+            run(phrase);idle()
+            model.assert_called_once()
+            assert model.call_args.args[0]['local_screen'] is None and len(model.call_args.args)==1
+            review.assert_called_once()
+            assert 'Pictures' in review.call_args.args[1]
+            grab.assert_called_once();save.assert_called_once()
+            review.reset_mock();grab.reset_mock();save.reset_mock()
+            change_mode('save','Blocked')
+            run(phrase);idle()
+            assert 'blocked' in status['text'].lower()
+            prefs=original
+            model.return_value=screen_reply('deny','local_only')
+            run(phrase);idle()
+            assert status['text']==actions.SCREEN_SKIPPED
+            veto=phrase+'. Do not store it.'
+            model.return_value=dict(command=proposal_for('save','',veto,decision='deny'))
+            run(veto);idle()
+            assert model.call_count==4 and field.get()==veto and 'skipped' in status['text'].lower()
+            grab.assert_not_called();save.assert_not_called();review.assert_not_called()
+    for diagnostic in ('Read my screen and explain the ‘No internet access’ error',
+                       'Look at my screen and explain the “Offline” message'):
+        with patch.object(engine,'reply',side_effect=[screen_reply('confirm'),screen_reply('deny','local_only')]) as model, \
+             patch.object(messagebox,'askyesno',return_value=False) as confirm,patch.object(action_ui,'capture_hidden') as capture:
+            run(diagnostic);idle()
+            model.assert_called_once();confirm.assert_called_once();capture.assert_not_called()
+            run(diagnostic+'. Do not use the cloud.');idle()
+            assert status['text']==actions.SCREEN_SKIPPED and model.call_count==2
+            confirm.assert_called_once();capture.assert_not_called()
     # Pause a real isolated child after OK, with a file marker in place of
     # UI Automation. Revocation must still terminate it before invocation.
     original_spawn=actions.isolated.spawn
@@ -570,7 +683,14 @@ time.sleep(30)"""
         gate.set();idle()
         assert not attempts and 'cancelled' in status['text']
     prefs=original
+    messagebox.askyesno.reset_mock()
+    change_mode('note','Ask first')
+    run('Add a note hello');idle()
+    messagebox.askyesno.assert_called_once()
+    assert not (base/'Documents'/'Type T'/'Notes.txt').exists()
+    messagebox.askyesno.return_value=True
     run('Add a note hello');idle();assert (base/'Documents'/'Type T'/'Notes.txt').read_text().strip()=='hello'
+    prefs=original
     def slow_folder(name):
         started.set();gate.wait(3)
         return base/name
@@ -791,11 +911,21 @@ time.sleep(30)"""
     pet.show_chat();pump()
     windows=[pet.chat,pet.pet]
     opacity=[win.attributes('-alpha') for win in windows]
+    messagebox.askyesno.return_value=False
     assert prefs.permissions['look']=='Automatic'
-    with patch.object(action_ui,'capture_hidden') as capture,patch.object(engine,'reply') as cloud, \
+    # The model decides without receiving an image or OCR, even with an attached preview.
+    with patch.object(action_ui,'capture_hidden') as capture, \
+         patch.object(engine,'reply',return_value=screen_reply('deny','local_only')) as model, \
          patch.object(messagebox,'askyesno',return_value=True) as prompt:
-        restricted="Look at my screen but don't give the image to any other service"
-        for request in (restricted,
+        for request in ("Look at my screen but don't give the image to any other service",
+                        'Read this window. Do not send anything.',
+                        "I don't want the image to go outside my computer",
+                        'Read my screen. No screen captures.',
+                        'Read my screen. Don’t take or save screenshots.',
+                        'Read my screen. Never access, save, or upload my display.',
+                        'Read my screen. Do not save or capture it.',
+                        "Read my screen. Don't use the cloud.",
+                        "Look at my screen but do not use GPT",
                         'Read my screen without disclosing it to another provider',
                         'Look at my screen, but do not take a photo of it',
                         'Look at my screen, but do not take a screen shot',
@@ -847,22 +977,23 @@ time.sleep(30)"""
                         'Analyze my screen and do it without sharing the image',
                         'Can you see my desktop? No cloud processing.',
                         'Do not look at my screen.'):
-            run(request)
+            model.reset_mock()
+            run(request);idle()
+            model.assert_called_once()
+            data,=model.call_args.args
+            assert data['text']==request and data['local_screen'] is None
             assert status['text']==actions.SCREEN_SKIPPED and not busy,request
             assert field.get()==request
-        # A model-requested capture must obey the same restriction.
-        ui=dict(globals(),submit=Mock())
-        for request in (restricted,'Look at my screen, but do not take a photo of it',
-                        'Look at my screen, but do not take a screen shot'):
-            update('Ready')
-            action_ui.dispatch(ui,('look',request))
-            assert status['text']==actions.SCREEN_SKIPPED,request
-        ui['submit'].assert_not_called()
-        action_ui.dispatch(globals(),('look','Look at my screen using only the local model'))
-        action_ui.dispatch(globals(),('look','Read this window. Do not send anything.'))
-        action_ui.dispatch(globals(),('look',"I don't want the image to go outside my computer"))
+        for decision in ('deny','hold','clarify'):
+            model.return_value=screen_reply(decision)
+            model.reset_mock()
+            run('Look at my screen');idle()
+            model.assert_called_once()
+            assert status['text']==actions.SCREEN_SKIPPED
+        model.return_value=screen_reply('deny','local_only')
         preview(fake)
         for request in ('Keep it on this device. No uploads.', 'Describe it off‑line.',
+                        "Don't use the cloud.",'Do not use GPT',
                         'Make sure this remains local.',
                         'Do everything on this machine.',
                         'I do not want this going anywhere else.',
@@ -870,43 +1001,58 @@ time.sleep(30)"""
                         'Keep it off the web.',
                         'Do not put this on the web.',
                         'Process this only on my machine.'):
-            run(request)
+            model.reset_mock()
+            run(request);idle()
+            model.assert_called_once()
+            data,=model.call_args.args
+            assert data['text']==request and data['local_screen'] is None
+            assert data['pending_screen']=='attached preview'
             assert shot is fake and status['text']==actions.SCREEN_SKIPPED
         preview(None)
         capture.assert_not_called()
         prompt.assert_not_called()
-        cloud.assert_not_called()
         assert not sent
-    assert not actions.screen_opt_out('Look at my screen and explain why there is no signal')
-    assert not actions.screen_opt_out("Look at my screen but don't give me advice")
-    with patch.object(action_ui,'capture_hidden') as capture,patch.object(messagebox,'askyesno',return_value=False) as prompt:
-        action_ui.dispatch(globals(),('look','Read my screen, but ask me before sending the image'))
+    with patch.object(action_ui,'capture_hidden') as capture,patch.object(messagebox,'askyesno',return_value=False) as prompt, \
+         patch.object(engine,'reply',return_value=screen_reply('confirm')) as model:
+        action_ui.dispatch(globals(),('look','Read my screen, but ask me before sending the image'),confirm=True)
+        model.assert_not_called()
         prompt.assert_called_once()
         capture.assert_not_called()
+        for request in ('Look at my screen and explain why there is no signal',
+                        "Look at my screen but don't give me advice",
+                        'Explain the error on my computer',
+                        'Read only the highlighted line',
+                        "I don't understand the error on my screen",
+                        "I don't recognize the icon outside the window",
+                        "Explain how to turn off my computer",
+                        "I don't want the app to crash",
+                        'Explain this web page',
+                        'Do you see the error on this machine?'):
+            model.reset_mock();prompt.reset_mock()
+            run(request);idle()
+            model.assert_called_once()
+            prompt.assert_called_once()
+            capture.assert_not_called()
         prompt.reset_mock()
         prompt.return_value=True
         run("Look at my screen and don't change anything")
         prompt.assert_called_once()
         capture.assert_called_once()
         update('Ready')
-    assert not actions.screen_opt_out('Explain the error on my computer')
-    assert not actions.screen_opt_out('Read only the highlighted line')
-    assert not actions.screen_opt_out("I don't understand the error on my screen")
-    assert not actions.screen_opt_out("I don't recognize the icon outside the window")
-    assert not actions.screen_opt_out("Explain how to turn off my computer")
-    assert not actions.screen_opt_out("I don't want the app to crash")
-    assert not actions.screen_opt_out('Explain this web page')
-    assert not actions.screen_opt_out('Do you see the error on this machine?')
     for command in ('type','note'):
         for value in ('::1',':coffee:',',item','text',':value'):
             assert actions.shortcut('/'+command+' '+value)==(command,value)
     change_mode('look','Ask first')
-    with patch.object(action_ui,'capture_hidden') as capture,patch.object(messagebox,'askyesno',return_value=False) as prompt:
+    with patch.object(action_ui,'capture_hidden') as capture,patch.object(messagebox,'askyesno',return_value=False) as prompt, \
+         patch.object(engine,'reply',return_value=screen_reply('deny','local_only')) as model:
         for clause in ("make sure it isn't uploaded",'ensure it isn’t shared','make sure it wont be sent',
                        'process it only on this computer','keep it on this machine'):
-            run('Look at my screen and '+clause)
+            model.reset_mock()
+            run('Look at my screen and '+clause);idle()
+            model.assert_called_once()
             assert status['text']==actions.SCREEN_SKIPPED
         prompt.assert_not_called()
+        model.return_value=screen_reply()
         run("Look at my screen. Why can't I connect to the internet?")
         prompt.assert_called_once()
         prompt.reset_mock()

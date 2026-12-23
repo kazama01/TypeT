@@ -7,6 +7,7 @@ from pathlib import Path
 from child_env import child_env
 import isolated
 import action_policy
+from spoken_requests import validate_reference
 from guarded import spawn as spawn_guarded
 
 LEVELS=('Automatic','Ask first','Blocked')
@@ -25,9 +26,6 @@ def defaults():return {k:v[1] for k,v in ACTIONS.items()}
 
 SCREEN_SKIPPED='Screen sharing skipped as requested · No screen data sent.'
 
-def screen_opt_out(message):
-    return action_policy.screen(message) is action_policy.Decision.BLOCK
-
 APPS={
  'skydive':'Skydive',
  'rider':r'JetBrains Rider(?: [\d.]+)?','unity hub':'Unity Hub','notepad':'Notepad',
@@ -39,18 +37,15 @@ ALIASES={'sky dive':'skydive','jetbrains rider':'rider','google chrome':'chrome'
          'visual studio code':'vs code','vs code':'vs code','vscode':'vs code','unity':'unity hub'}
 
 LIMITS={'find':120,'type':500,'note':500,'handoff':900}
-ROUTES=('astra','web')
-NO_ARGUMENT=('save','copy','click',*ROUTES)
-
-def mentioned_apps(text):
-    return {ALIASES.get(key,key) for key in APPS.keys()|ALIASES.keys()
-            if re.search(r'(?<!\w)'+re.escape(key)+r'(?!\w)',text,re.I)}
+ROUTES=action_policy.ROUTES
+NO_ARGUMENT=('save','copy','click')
 
 def operation(name,arg):
     """Validate data, never a command line. Both entry points use these limits."""
-    if not isinstance(name,str) or not isinstance(arg,str) or (arg and not arg.isprintable()):
+    if not isinstance(name,str) or not isinstance(arg,str) or (name not in ROUTES and arg and not arg.isprintable()):
         raise ValueError('Invalid operation')
     if name in NO_ARGUMENT and not arg:return name,''
+    if name in ROUTES and len(arg)<=action_policy.MESSAGE_LIMIT:return name,arg
     if name=='open':
         key=ALIASES.get(arg.casefold(),arg.casefold())
         if key in APPS:return name,key
@@ -61,32 +56,37 @@ def operation(name,arg):
 
 def shortcut(text):
     """Explicit slash commands let the user keep literal payloads off the chat API."""
-    fields=text.strip().split(maxsplit=1)
-    if not fields or not fields[0].startswith('/'):return None
-    name=fields[0][1:].casefold()
+    instruction=action_policy.Instruction.parse(text)
+    name,arg=instruction.shortcut,instruction.content
     if name not in (*ACTIONS,'handoff',*ROUTES):return None
-    arg=fields[1] if len(fields)>1 else ''
     if name in ROUTES:return name,arg
     if name=='look' and not arg:return name,''
     return operation(name,arg)
 
 def interpret(args,original,*,web_mode='Keyword only'):
-    """Validate a model proposal, then evaluate authorization against the original turn."""
-    if not isinstance(args,dict) or set(args)!={'action','argument','evidence','intent'}:
-        raise ValueError('Invalid command proposal')
+    """Accept only typed model decisions and payloads grounded in this turn."""
+    fields={'action','argument','evidence','intent','decision','reference'}
+    if not isinstance(args,dict) or set(args)!=fields:raise ValueError('Invalid command proposal')
     evidence=args['evidence']
     if (args['intent'] not in ('direct','implied') or not isinstance(evidence,str)
             or not evidence.strip() or evidence not in original):
         raise ValueError('Missing current instruction')
     name,arg=operation(args['action'],args['argument'])
+    decision=action_policy.model_decision(args['decision'])
+    if decision is action_policy.Decision.BLOCK:return (name,arg),decision
+    if args['reference'] is not None:
+        if name!='web':raise ValueError('Unexpected reference')
+        validate_reference(arg,args['reference'])
+    if name in ROUTES:
+        if name=='web' and not arg:raise ValueError('Missing web topic')
+        if arg!=arg.strip() or arg not in evidence:raise ValueError('Changed route topic')
+        if ((name=='web' and web_mode not in ('Keyword only','Automatic','Ask first')) or
+                (args['intent']=='implied' and (name!='web' or web_mode=='Keyword only'))):
+            return (name,arg),action_policy.Decision.BLOCK
+        return (name,arg),action_policy.Decision.ASK
     if name in LIMITS and arg not in original:raise ValueError('Changed payload')
-    if name=='open' and arg not in mentioned_apps(original):raise ValueError('Unrequested app')
-    if name in ('astra','handoff'):
-        target=r'\bastra\b' if name=='astra' else r'\bsky\s?dive\b'
-        if not re.search(target,original,re.I):raise ValueError('Missing named destination')
-    decision=action_policy.command(name,arg,original,evidence,args['intent'],ALIASES,web_mode)
-    if decision is action_policy.Decision.BLOCK:raise ValueError('Command prohibited')
-    return (name,arg),decision is action_policy.Decision.ASK
+    if args['intent']=='implied' or evidence!=original:decision=action_policy.Decision.ASK
+    return (name,arg),decision
 
 def folder(name):
     key=r'Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
