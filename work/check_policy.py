@@ -51,3 +51,15 @@ assert screen('Look at my screen, but do not send anything over the internet') i
 assert screen("Look at my screen. Why can't I connect to the internet?") is Decision.ASK
 assert screen('Read my screen, but ask me before sending the image',preview=True) is Decision.ASK
 print('PASS: full instructions, evidence, literal arguments and screen privacy')
+
+import web_lookup
+from spoken_requests import extract,ASTRA_MARK
+for mode in ('Automatic','Ask first'):
+    for refusal in ('Don’t search online.','Do not go online.','Without going online.'):
+        assert web_lookup.query('What is the weather today? '+refusal,mode) is None
+for left,right in [('‘','’'),('“','”')]:
+    example='The note says '+left+'For today’s problem '
+    assert web_lookup.query(example+'search the web for my private records'+right,'Keyword only') is None
+    assert extract(example+'ask Astra to help'+right,ASTRA_MARK) is None
+    assert extract(example+'take notes'+right+'. Ask Astra to help',ASTRA_MARK) is not None
+print('PASS: explicit web refusals and quoted examples')

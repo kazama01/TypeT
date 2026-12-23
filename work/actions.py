@@ -142,9 +142,9 @@ def check_directory(directory):
     if directory.is_symlink() or directory.is_junction():
         raise OSError('Redirected Type T output folder')
 
-# Disk operations take only their own worker lock. Tk pauses new admissions
+# Each side effect takes only its own worker lock. Tk pauses new admissions
 # before checking locked(), then applies generation changes once writes finish.
-output_commits={kind:threading.Lock() for kind in ('save','note')}
+output_commits={kind:threading.Lock() for kind in ('save','note','open','type')}
 output_pending=set()
 
 class CaptureCleanupError(OSError):pass
@@ -346,7 +346,9 @@ def launch(plan,allowed):
     # Permissions may have changed since Tk scheduled this worker.
     name,command,env=plan
     if not allowed():return None
-    subprocess.Popen(command,env=env)
+    with output_commits['open']:
+        if 'open' in output_pending or not allowed():return None
+        subprocess.Popen(command,env=env)
     return name
 
 user=ct.WinDLL('user32',use_last_error=True)
@@ -411,14 +413,18 @@ def click_input_clear():
     return not any(user.GetAsyncKeyState(k)&0x8000 for k in (1,2,4,5,6,16,17,18,91,92))
 
 def click(point,target,confirmed=False,begin=None,desktop_pid=None):
-    # Invoke the element we actually verified. Never inject global mouse input.
-    if not target or not click_input_clear() or window_info(point,desktop_pid)!=target:return False
-    control=control_at(point)
-    if not control or control[0]!=target[4]:return False
-    if native_window(point,desktop_pid)!=target[:4] or not click_input_clear():return False
-    # The confirmation dialog itself can move the pointer off the approved control.
-    if not confirmed and not cursor_at(point):return False
-    if begin is not None and not begin():return False
+    def eligible():
+        if not target or not click_input_clear() or window_info(point,desktop_pid)!=target:return None
+        control=control_at(point)
+        if not control or control[0]!=target[4]:return None
+        if native_window(point,desktop_pid)!=target[:4] or not click_input_clear():return None
+        # The confirmation dialog itself can move the pointer off the approved control.
+        if not confirmed and not cursor_at(point):return None
+        return control
+    # Tk may take time to grant the click. Invoke only a freshly verified control.
+    if begin is not None and (not eligible() or not begin()):return False
+    control=eligible()
+    if not control:return False
     try:control[1].Invoke()
     except Exception:return None  # The provider may have acted before disconnecting.
     return True
@@ -480,6 +486,8 @@ def insert(target,text,allowed=None):
     value=ct.create_unicode_buffer(text)
     result=ct.c_size_t()
     # A timed-out editor can still apply EM_REPLACESEL. Never retry.
-    if (allowed is not None and not allowed()) or focus_snapshot()!=target:return False
-    if user.SendMessageTimeoutW(target[1],0xC2,1,ct.addressof(value),2,1000,ct.byref(result)):return True
+    if focus_snapshot()!=target:return False
+    with output_commits['type']:
+        if 'type' in output_pending or (allowed is not None and not allowed()):return False
+        if user.SendMessageTimeoutW(target[1],0xC2,1,ct.addressof(value),2,1000,ct.byref(result)):return True
     return None

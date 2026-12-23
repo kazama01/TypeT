@@ -73,6 +73,7 @@ def changed(a,b):
                for i,(x,y) in enumerate(zip(a.tiles,b.tiles)))
 
 _probe_launch=threading.Lock()
+_server_launch=threading.Lock()
 def probe_devices(stop,options,timeout=15):
     if stop.is_set():return None
     deadline=time.monotonic()+timeout
@@ -278,10 +279,15 @@ class Viewer:
         # Only the server receives the per-session credential. Keep it out
         # of process arguments, the parent environment and GPU probes.
         options['env']=dict(options['env'],LLAMA_API_KEY=self.key)
-        self.proc=spawn_guarded([str(EXE),'-m',MODEL.name,'--mmproj',PROJ.name,'--device',device,
+        command=[str(EXE),'-m',MODEL.name,'--mmproj',PROJ.name,'--device',device,
             '--mmproj-device',device,'-ngl','all','--parallel','1','-c','1664',*tuning,'-t','4','-tb','6',
             '--host','127.0.0.1','--port',str(port),'--no-webui','--no-warmup',
-            '--cache-ram','0','--image-max-tokens','160' if self.intel else '1280'],stdout=log,stderr=log,**options)
+            '--cache-ram','0','--image-max-tokens','160' if self.intel else '1280']
+        until=time.monotonic()+90
+        def create():
+            return spawn_guarded(command,stdout=log,stderr=log,**options)
+        self.proc=launch_until(create,self.stop,until,_server_launch)
+        if self.proc is None:return
         try:self.job=guard_server(self.proc,self.stop)
         except BaseException:
             self.close()
@@ -296,7 +302,6 @@ class Viewer:
                     proc.terminate()
                     return
         threading.Thread(target=interrupt,args=(self.proc,),daemon=True).start()
-        until=time.monotonic()+90
         while not self.stop.wait(.18):
             if self.proc.poll() is not None:raise RuntimeError('GPU model stopped')
             if time.monotonic()>=until:
@@ -331,7 +336,7 @@ class Viewer:
                 try:self.proc.wait(timeout=4)
                 except subprocess.TimeoutExpired:
                     self.proc.kill()
-                    self.proc.wait()
+                    self.proc.wait(timeout=2)
         finally:
             if self.job:
                 kernel.CloseHandle(self.job)

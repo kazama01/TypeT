@@ -76,3 +76,39 @@ with socket.socket() as listener,fixture(blocked):
         peer.settimeout(1)
         assert not peer.recv(1)
 print('PASS: hung native workers reaped, retries accepted, cancelled search and ownership scan stopped')
+
+# Cancellation must return even while CreateProcess is stuck, and a late
+# suspended process must be reaped without running user code.
+from concurrent.futures import ThreadPoolExecutor
+for server in (False,True):
+    gate=threading.Event()
+    entered=threading.Event()
+    cancel=threading.Event()
+    late=[]
+    def create(argv,**options):
+        entered.set()
+        assert gate.wait(5)
+        proc=spawn([sys._base_executable,'-I','-S','-c',blocked],**options)
+        late.append(proc)
+        return proc
+    with patch.object(Path,'is_file',return_value=True), \
+         patch.object(local_vision,'probe_devices',return_value='Vulkan0: NVIDIA GeForce RTX 5060'), \
+         patch.object(local_vision,'spawn_guarded',create),patch.object(isolated,'spawn',create), \
+         patch.object(local_vision.psutil.Process,'resume') as resume,ThreadPoolExecutor(1) as pool:
+        if server:
+            slot=local_vision._server_launch
+            fut=pool.submit(local_vision.Viewer(cancel).start)
+        else:
+            slot=isolated._launch['resolve']
+            fut=pool.submit(isolated.run,'resolve',[],time.monotonic()+10,lambda:not cancel.is_set())
+        try:
+            assert entered.wait(2)
+            cancel.set()
+            if server:assert fut.result(1) is None
+            else:assert isinstance(fut.exception(1),isolated.Cancelled)
+        finally:gate.set()
+        assert slot.acquire(timeout=3)
+        slot.release()
+        assert len(late)==1 and late[0].poll() is not None
+        resume.assert_not_called()
+print('PASS: cancellation during DNS and vision process creation')

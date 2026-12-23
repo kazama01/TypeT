@@ -264,7 +264,6 @@ def reply(data,image=None,on_text=None):
         if question is None:
             return render_reply([dict(ja='何について調べましょうか？',en='What should I look up?',delivery='calm')],on_text)
         parts,links,count=web_lookup.run(cli,question,routing.ASTRA if data.get('astra') else routing.LUNA)
-        routing.spending.web_calls(count)
         answer=render_reply(parts,on_text)
         answer.update(route='Codex Web',sources=links,searches=count)
         return answer

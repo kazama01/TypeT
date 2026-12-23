@@ -13,13 +13,15 @@ import routing
 def check_env(call):
     env=call.kwargs['env']
     assert not any(k.upper().startswith(('OPENAI_','CODEX_API_KEY')) for k in env)
+    assert not {'HF_TOKEN','AWS_SECRET_ACCESS_KEY','ANTHROPIC_API_KEY'} & env.keys()
     assert env['PATH']==os.environ['PATH']
     return env
 
 
 with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_API_KEY='dummy',
+                HF_TOKEN='dummy',AWS_SECRET_ACCESS_KEY='dummy',ANTHROPIC_API_KEY='dummy',
                 LLAMA_API_KEY='inherited',LLAMA_ARG_API_KEY_FILE='unused'):
-    with patch.object(subprocess,'run',return_value=Mock(returncode=0,stdout=b'ok')) as run:
+    with patch.object(routing,'run_cli',return_value=Mock(returncode=0,stdout=b'ok')) as run:
         assert routing.codex('codex','test',routing.ASTRA)=='ok'
         check_env(run.call_args)
     with patch.object(subprocess,'Popen') as launch, patch.object(actions,'_start_apps') as probe:
@@ -34,6 +36,8 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
         probe.return_value=b'['+fake+b','+real+b']'
         plan=actions.discover_app('notepad')
         assert actions.launch(plan,lambda:False) is None
+        launch.assert_not_called()
+        assert actions.launch(plan,Mock(side_effect=[True,False])) is None
         launch.assert_not_called()
         actions.launch(plan,lambda:True)
         assert launch.call_args.args[0][-1].endswith('Microsoft.WindowsNotepad_8wekyb3d8bbwe!App')
@@ -108,3 +112,37 @@ with patch.object(Path,'is_file',return_value=True),patch.object(local_vision,'s
     assert proc.wait.call_args.kwargs=={'timeout':1}
     proc.communicate.assert_not_called()
 print('PASS: credentials isolated, app registration checked, GPU probe cancelled and reaped')
+
+# Revalidate after control returns from Tk or a slow native query.
+target=(1,2,3,4,5)
+invoke=Mock()
+position=Mock(return_value=True)
+def grant():
+    position.return_value=False
+    return True
+with patch.object(actions,'click_input_clear',return_value=True),patch.object(actions,'window_info',return_value=target), \
+     patch.object(actions,'native_window',return_value=target[:4]),patch.object(actions,'control_at',return_value=(5,invoke)), \
+     patch.object(actions,'cursor_at',position):
+    assert actions.click((1,2),target,begin=grant) is False
+    invoke.Invoke.assert_not_called()
+allowed=threading.Event()
+allowed.set()
+def final_focus():
+    allowed.clear()
+    return target
+with patch.object(actions,'notepad_target',return_value=target),patch.object(actions,'focus_snapshot',final_focus), \
+     patch.object(actions.user,'SendMessageTimeoutW') as send:
+    assert actions.insert(target,'text',allowed.is_set) is False
+    send.assert_not_called()
+print('PASS: click, edit and launch rejected after invalidation')
+
+# Optimized Python must still reject a corrupt download without contacting the hub.
+import sys,tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    Path(tmp,'bad').write_bytes(b'corrupt')
+    code=("import sys,types;sys.modules['huggingface_hub']=types.SimpleNamespace(hf_hub_download=lambda *a,**k:'bad');"
+          "exec("+repr(Path('downloadvision.py').read_text(encoding='utf8'))+")")
+    result=subprocess.run([sys._base_executable,'-I','-S','-O','-c',code],cwd=tmp,capture_output=True,
+                          creationflags=subprocess.CREATE_NO_WINDOW,timeout=8)
+    assert result.returncode and b'SHA-256 mismatch' in result.stderr and b'OK' not in result.stdout
+print('PASS: digest verification in optimized mode')

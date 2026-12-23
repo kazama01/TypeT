@@ -87,6 +87,18 @@ try:
             assert len(children)==1 and children[0].poll() is not None
             resume.assert_not_called()
     print('PASS: Stop during GPU probe and server creation reaped suspended children')
+    # A cleanup exception after reaping must still release the GPU and UI.
+    for _ in range(2):
+        entered=threading.Event()
+        def await_stop(viewer):
+            entered.set()
+            viewer.stop.wait(3)
+        with patch.object(Viewer,'start',await_stop),patch.object(Viewer,'close',side_effect=OSError('after reap')):
+            toggle_live()
+            assert entered.wait(2)
+            toggle_live();pump(.4)
+            assert stopping is None and not gpu_session.locked()
+            assert 'cleanup' in liveinfo['text']
     started=threading.Event();interrupted=threading.Event();reaped=threading.Event()
     servers=[]
     def spawn(*args,**kwargs):

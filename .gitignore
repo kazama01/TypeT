@@ -42,6 +42,7 @@
 !/work/downloadvision.py
 !/work/install_speech.py
 !/work/check_ack.py
+!/work/check_accounting.py
 !/work/check_actions.py
 !/work/check_affinity.py
 !/work/check_capture.py

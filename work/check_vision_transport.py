@@ -68,30 +68,65 @@ def refused(fn,listener):
 # disappear when Windows closes its parent's last job handle.
 parent_code="""
 import os,sys,subprocess
+sys.path.insert(0,sys.argv[2])
 from local_vision import guard_server,spawn_guarded
 from child_env import child_env
 p=spawn_guarded([sys._base_executable,'-c',sys.argv[1]],env=child_env(),
                    stdout=subprocess.PIPE,creationflags=subprocess.CREATE_NO_WINDOW|4)
 try:
     job=guard_server(p)
-    print(p.pid,int(p.stdout.readline()),flush=True)
+    print(p.pid,flush=True)
+    print(int(p.stdout.readline()),flush=True)
     sys.stdin.readline()
     os._exit(0)
 finally:p.kill()
 """
-with subprocess.Popen([sys.executable,'-c',parent_code,SERVER],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                      env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW) as parent:
-    pid,port=map(int,parent.stdout.readline().split())
-    child=psutil.Process(pid)
+def read_signal(proc,timeout=6):
+    lines=[]
+    reader=threading.Thread(target=lambda:lines.append(proc.stdout.readline()),daemon=True)
+    reader.start()
+    reader.join(timeout)
+    if reader.is_alive():
+        proc.kill()
+        proc.wait(timeout=3)
+        raise TimeoutError('Supervisor readiness timed out')
+    if not lines or not lines[0]:raise RuntimeError('Worker exited before readiness')
+    return lines[0]
+
+def check_abrupt_exit(server,timeout=6):
+    # Launch the supervisor directly so kill() cannot leave a venv redirector's
+    # child blocked in the readiness handshake.
+    packages=str(Path(sys.prefix)/'Lib'/'site-packages')
+    parent=subprocess.Popen([sys._base_executable,'-c',parent_code,server,packages],
+                            stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                            env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW)
+    child=None
     try:
+        child=psutil.Process(int(read_signal(parent)))
+        port=int(read_signal(parent,timeout))
         with socket.create_connection(('127.0.0.1',port),timeout=2):pass
-        parent.communicate(b'\n',timeout=6)
+        parent.stdin.write(b'\n');parent.stdin.flush()
+        assert parent.wait(timeout=6)==0
         child.wait(timeout=4)
         with socket.socket() as check:
             check.settimeout(.5)
             assert check.connect_ex(('127.0.0.1',port))!=0
     finally:
-        if child.is_running():child.kill()
+        if parent.poll() is None:parent.kill()
+        parent.wait(timeout=3)
+        parent.stdin.close()
+        parent.stdout.close()
+        if child:
+            try:child.wait(timeout=3)
+            except psutil.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=3)
+                raise
+
+check_abrupt_exit(SERVER)
+try:check_abrupt_exit('import time; time.sleep(30)',timeout=1)
+except TimeoutError:pass
+else:raise AssertionError('Silent server accepted')
 print('PASS: abrupt parent exit closed the synthetic server and listener')
 
 # Kill the supervisor before resume. Exercise each production stream layout.
@@ -116,7 +151,7 @@ for role in ('probe','server','app','helper'):
     with subprocess.Popen([sys._base_executable,'-c',probe_parent,role,str(Path(sys.prefix)/'Lib'/'site-packages')],
                           cwd=Path(__file__).resolve().parent,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                           env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW) as parent:
-        child=psutil.Process(int(parent.stdout.readline()))
+        child=psutil.Process(int(read_signal(parent)))
         try:
             assert child.is_running()
             parent.kill()
@@ -132,7 +167,7 @@ proc=subprocess.Popen([sys._base_executable,'-c',SERVER],stdout=subprocess.PIPE,
                       creationflags=subprocess.CREATE_NO_WINDOW)
 try:
     viewer.proc=proc
-    viewer.port=int(proc.stdout.readline())
+    viewer.port=int(read_signal(proc))
     actual=viewer.port
     snapshots=[]
     requests=[]
@@ -212,7 +247,7 @@ viewer=Viewer(threading.Event())
 viewer.proc=subprocess.Popen([sys._base_executable,'-c',slow],stdout=subprocess.PIPE,env=child_env(),
                              creationflags=subprocess.CREATE_NO_WINDOW)
 try:
-    viewer.port=int(viewer.proc.stdout.readline())
+    viewer.port=int(read_signal(viewer.proc))
     start=time.monotonic()
     try:viewer.call('/v1/chat/completions',timeout=.7)
     except TimeoutError:pass
@@ -238,10 +273,10 @@ for body_started in (False,True):
         finally:viewer.close()
     try:
         viewer.proc=proc
-        viewer.port=int(proc.stdout.readline())
+        viewer.port=int(read_signal(proc))
         thread=threading.Thread(target=read_stalled)
         thread.start()
-        assert proc.stdout.readline().strip()==b'paused'
+        assert read_signal(proc).strip()==b'paused'
         viewer.stop.set()
         thread.join(2)
         assert not thread.is_alive() and outcome==['Vision request cancelled']
@@ -261,7 +296,7 @@ viewer=Viewer(threading.Event())
 proc=subprocess.Popen([sys._base_executable,'-c',warming],stdout=subprocess.PIPE,env=child_env(),
                       creationflags=subprocess.CREATE_NO_WINDOW)
 try:
-    port=int(proc.stdout.readline())
+    port=int(read_signal(proc))
     def warming_child(*args,**kwargs):
         viewer.port=port
         return proc

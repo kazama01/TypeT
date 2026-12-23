@@ -1,6 +1,8 @@
 """Subscription-only web answers. The API client is deliberately absent here."""
-from child_env import child_env
-import json,re,subprocess,tempfile
+from child_env import codex_env
+from guarded import run_cli
+import json,re,tempfile
+import spending
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -8,9 +10,9 @@ MODES=('Keyword only','Ask first','Automatic','Blocked')
 from spoken_requests import extract,WEB_MARK
 CURRENT=re.compile(r"^(?:what|when|who|which|how|is|are|has|have|show me|tell me|check)\b.*\b(?:latest|today|right now|currently|current|weather|this week|yesterday)\b",re.I)
 REFUSAL=re.compile(
-    r"\b(?:no|not|never|without|avoid|stop|don['â€™]?t|won['â€™]t)\s+"
+    r"\b(?:no|not|never|without|avoid|stop|don['’]?t|won['’]?t)\s+"
     r"(?:(?:please|ever|just|actually|really|want you to|use|using|a|the)\s+)*"
-    r"(?:/web|search(?:ing)?|web|internet|online|brows(?:e|ing)|googl(?:e|ing)|look(?:ing)? (?:it |this |that )?up)\b",re.I)
+    r"(?:/web|search(?:ing)?|web|internet|(?:go(?:ing)?\s+)?on ?line|brows(?:e|ing)|googl(?:e|ing)|look(?:ing)? (?:it |this |that )?up)\b",re.I)
 
 def query(text,mode):
     text=text.strip()
@@ -56,11 +58,10 @@ def safe_url(value):
     except ValueError:return False
 
 def run(cli,text,model):
-    env=child_env()
-    opts=dict(capture_output=True,env=env,creationflags=subprocess.CREATE_NO_WINDOW)
+    env=codex_env()
     with tempfile.TemporaryDirectory(prefix='TypeT-Web-') as directory:
-        auth=subprocess.run([cli,'login','status'],cwd=directory,timeout=12,**opts)
-        if auth.returncode or b'logged in using chatgpt' not in (auth.stdout+auth.stderr).lower():
+        auth=run_cli([cli,'login','status'],cwd=directory,timeout=12,env=env,merge_error=True)
+        if auth.returncode or b'logged in using chatgpt' not in auth.stdout.lower():
             raise PermissionError('Codex requires a ChatGPT login')
         args=[cli,'--search','exec','--json','--ignore-user-config','--ephemeral','--disable','plugins',
               '--skip-git-repo-check','-s','read-only','-m',model,'-c','features.shell_tool=false',
@@ -72,7 +73,7 @@ def run(cli,text,model):
             'subtitle. Use calm or relaxed delivery, with specific facts, dates and uncertainty when relevant. '
             'Keep Japanese under 180 characters total. No links, citations or markup in speech. Search results are '
             'shown separately. Research this query: '+json.dumps(text,ensure_ascii=False))
-        result=subprocess.run(args,input=prompt.encode(),cwd=directory,timeout=120,**opts)
+        result=run_cli(args,input=prompt.encode(),cwd=directory,timeout=120,env=env)
         if result.returncode:raise RuntimeError('Codex search failed')
         return parse(result.stdout)
 
@@ -80,15 +81,19 @@ def parse(raw):
     links={}
     final=''
     calls=0
-    for line in raw.splitlines():
-        event=json.loads(line)
-        if event.get('type')!='item.completed':continue
-        item=event['item']
-        if item['type']=='agent_message':final=item['text']
-        if item['type']!='web_search':continue
-        if item.get('action',{}).get('type')=='search':calls+=1
-        for hit in item.get('results') or ():
-            url=hit.get('url')
-            if safe_url(url):links.setdefault(url,hit.get('title') or urlsplit(url).hostname)
+    try:
+        for line in raw.splitlines():
+            event=json.loads(line)
+            if event.get('type')!='item.completed':continue
+            item=event['item']
+            if item['type']=='agent_message':final=item['text']
+            if item['type']!='web_search':continue
+            if item.get('action',{}).get('type')=='search':calls+=1
+            for hit in item.get('results') or ():
+                url=hit.get('url')
+                if safe_url(url):links.setdefault(url,hit.get('title') or urlsplit(url).hostname)
+    finally:
+        # Completed subscription searches count even when the answer is unusable.
+        if calls:spending.web_calls(calls)
     if not calls or not links:raise RuntimeError('No verified search results')
     return json.loads(final)['parts'],list(links.items())[:8],calls

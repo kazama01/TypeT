@@ -19,7 +19,9 @@ def extract(text,marker):
         left,right=text[:m.start()],text[m.end():]
         if NEGATIVE.search(left) or re.search(r"\b(?:i|we|they|you|people|how|when|where|how can i|allowed to|supposed to|able to|like to|going to|used to|why not|(?:want|need) you to|wondering if|if)\s+$",left,re.I):continue
         if left.count('"')%2 or left.count('`')%2:continue
-        if left.endswith(("'",'“','‘')):continue
+        # An apostrophe inside a word does not close a single-quoted example.
+        if left.endswith("'") or left.rfind('“')>left.rfind('”'):continue
+        if re.search(r"‘(?:[^’]|(?<=\w)’(?=\w))*\Z",left):continue
         # Bare imperatives need a clause boundary or a clear trailing instruction.
         if left and not (INTRO.search(left) or ASK.match(m.group())):
             if not (re.search(r'\b(?:this|it|that|problem|issue|error|question|here|one)\s+$',left,re.I)

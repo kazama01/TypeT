@@ -1,5 +1,5 @@
 """Type T estimates in integer nanodollars. No prompt, audio or key stored."""
-import sqlite3,os
+import sqlite3,os,threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from contextlib import closing
@@ -40,17 +40,24 @@ def summary(result=None,*,audio_seconds=None):
         last=db.execute('SELECT cost,tier,input,output FROM spending ORDER BY rowid DESC LIMIT 1').fetchone()
         return count,(total or 0)/1e9,(today or 0)/1e9,last
 
+_publication=threading.Lock()
+
+def _publish(**entry):
+    # Commit and enqueue in the same order for both chat and voice.
+    with _publication:
+        try:changes.put(summary(**entry))
+        except Exception:changes.put(None) # Accounting must never cause a second API request.
+
 def log(result):
-    try:changes.put(summary(result))
-    except Exception:changes.put(None) # Accounting must never cause a second API request.
+    _publish(result=result)
 
 def log_audio(seconds):
-    try:changes.put(summary(audio_seconds=seconds))
-    except Exception:changes.put(None)
+    _publish(audio_seconds=seconds)
 
 def web_calls(count=0):
     """Codex subscription searches are separate from API token charges."""
     try:
+        path.parent.mkdir(exist_ok=True,parents=True)
         with closing(sqlite3.connect(path)) as db,db:
             db.execute("CREATE TABLE IF NOT EXISTS web_usage(day TEXT PRIMARY KEY, calls INTEGER)")
             if count:

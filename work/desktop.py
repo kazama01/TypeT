@@ -243,6 +243,8 @@ def end_live(reason=None):
 def gpu_stopped(token):
     global stopping
     token.gpu_pending=False
+    if getattr(token,'cleanup_failed',False) and (stopping is token or live is token) and not restore_pending:
+        liveinfo.config(text='Vision server stopped after a cleanup error.')
     if stopping is token:
         stopping=None
         sync_live()
@@ -251,16 +253,19 @@ SCENE_TTL=12
 preview_handles=set()
 def refresh_scene(token):
     global scene
-    scene=None
-    if latest is None:return
+    if latest is None:
+        scene=None
+        return
     # Keep the original capture time even when incidental animation is ignored.
     now=time.monotonic()
     foreground=actions.user.GetForegroundWindow()
-    if latest[2].task[2] not in (None,foreground) and foreground not in preview_handles:return
+    if latest[2].task[2] not in (None,foreground) and foreground not in preview_handles:
+        scene=None
+        return
     parts=[item for item in (token.visual,token.words)
            if item and not changed(item[1],latest[2])
            and now-item[2]<=(SCENE_TTL if item[1].tiles==latest[2].tiles else 5)]
-    if parts:scene=('\n'.join(item[0] for item in parts),min(item[2] for item in parts))
+    scene=('\n'.join(item[0] for item in parts),min(item[2] for item in parts)) if parts else None
 
 def report_vision(result):
     token,text,when,error,kind,mark=result
@@ -362,7 +367,9 @@ def observe(token,kind):
     if not text_only:
         # The old worker releases its slot only after reaping its server.
         while not gpu_session.acquire(timeout=.1):
-            if token.is_set():return
+            if token.is_set():
+                events.put((gpu_stopped,token))
+                return
     viewer=None
     previous=None
     previous_capture=None
@@ -400,10 +407,37 @@ def observe(token,kind):
         if text_only:msg='Windows OCR unavailable. Check English language support.'
         events.put((report_vision,(token,None,None,msg,kind,None)))
     finally:
+        if text_only:
+            if viewer:viewer.close()
+        else:
+            retire_gpu(token,viewer)
+
+def retire_gpu(token,viewer):
+    failed=False
+    try:
         if viewer:viewer.close()
-        if not text_only:
-            gpu_session.release()
-            events.put((gpu_stopped,token))
+    except Exception:
+        failed=True
+    # Keep ownership until Windows confirms exit, even after a failed close.
+    proc=getattr(viewer,'proc',None)
+    reported=False
+    while proc is not None:
+        try:
+            if proc.poll() is not None:break
+            proc.kill()
+        except OSError:pass
+        if not reported:
+            events.put((gpu_cleanup_pending,token))
+            reported=failed=True
+        time.sleep(.2)
+    token.cleanup_failed=failed
+    gpu_session.release()
+    events.put((gpu_stopped,token))
+
+def gpu_cleanup_pending(token):
+    if live is token:end_live()
+    if stopping is token:
+        liveinfo.config(text='Vision cleanup failed · Waiting for the GPU process to exit.')
 
 def toggle_live():
     global live
@@ -586,18 +620,22 @@ def save_screen(event=None):
         action_ui.dispatch(globals(),('save',''),preserve_draft=True,save_preview=True)
     return 'break'
 output_changes=[]
-def change_outputs(keys,apply):
+def change_outputs(keys,apply,on_wait=None):
     # Tk is the sole writer of output_pending. Once paused, a worker either
-    # already holds its commit lock or will see the pause before touching disk.
+    # already holds its commit lock or will see the pause before making a change.
     keys=set(keys)
     actions.output_pending.update(keys)
+    # Test for a wait only after pausing admission, so an unrelated worker
+    # cannot enter between the lock check and the pause.
+    if on_wait and (output_changes or any(actions.output_commits[k].locked() for k in keys)):
+        on_wait()
     output_changes.append((keys,apply))
     if len(output_changes)==1:drain_outputs()
 
 def drain_outputs(deferred=False):
     keys,apply=output_changes[0]
     if any(actions.output_commits[key].locked() for key in keys):
-        if not deferred:status.config(text='Waiting for the current file save to finish…')
+        if not deferred:status.config(text='Waiting for the current action to finish…')
         app.after(40,drain_outputs,True)
         return
     try:
@@ -867,7 +905,9 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
     def notify(a):
         if background_turn:return
         events.put((captions_ready,a))
+    current_scene=None
     def generate():
+        if current_scene is not None and not current_scene():raise routing.ScreenCancelled()
         routing.check_screen(image,screen_allowed)
         if image is None:a=engine.reply(data,on_text=notify)
         else:
@@ -879,7 +919,7 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             except sqlite3.Error:save_failed.set()
         return a
     def handle_intent(a):
-        nonlocal image,screen_allowed
+        nonlocal image,screen_allowed,current_scene
         if epoch!=chat_epoch:return
         if (field.get()!=submitted or permission_generation!=grants or prefs.web_mode!=search_mode
                 or shot is not pending_preview or live is not pending_live):
@@ -926,7 +966,12 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             refresh_scene(pending_live)
             if not scene:
                 update('Still reading locally. Press Send when the view is ready.');return
-            description=scene[0]
+            approved_scene=scene
+            approved_mark=latest[2] if latest else None
+            def current_scene():
+                frame=latest
+                return (scene==approved_scene and time.monotonic()-approved_scene[1]<=SCENE_TTL
+                        and (approved_mark is None or (frame is not None and not changed(approved_mark,frame[2]))))
         if sharing is action_policy.Decision.ASK or (pending_preview is None and prefs.permissions['look']=='Ask first'):
             owner=pet.chat if globals().get('pet') and pet.active else app
             detail='attached preview' if pending_preview is not None else 'current screen description and OCR text'
@@ -940,7 +985,11 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             image=pending_preview
             route_info.set(f'Screen image · {image.width} × {image.height}')
         else:
-            data['local_screen']=description
+            # Tk may have processed new frames while the consent dialog was open.
+            if scene==approved_scene:refresh_scene(pending_live)
+            if not current_scene():
+                update('Screen changed or expired · Press Send to review again.');return
+            data['local_screen']=approved_scene[0]
             route_info.set('Local vision · Text summary only')
         screen_allowed=data['_screen_allowed']=approved
         data['commands']=data['allow_screen']=False
@@ -1225,14 +1274,27 @@ app.bind_all('<ButtonPress>',restart_idle,add='+')
 restart_idle()
 hotkey=prefs.register(mic_pressed)
 mic_hint=prefs.hint(hotkey)
+def invalidate_requests(new,keys):
+    global cloud_generation
+    for key in keys:
+        if prefs.permissions.get(key)!=new.permissions.get(key):permission_generation[key]+=1
+    if (prefs.cloud_voice,prefs.cloud_vocabulary,prefs.vocabulary)!=(new.cloud_voice,new.cloud_vocabulary,new.vocabulary):
+        cloud_generation+=1
+        engine.cancel_cloud_transcription()
+
 def save_preferences(new,prepared=None):
     keys={k for k in actions.output_commits if prefs.permissions.get(k)!=new.permissions.get(k)}
+    def revoke_pending():
+        # Do not wait for an unrelated native or disk operation to cancel uploads.
+        invalidate_requests(new,permission_generation.keys()-actions.output_commits.keys())
     # A queued settings snapshot may change the baseline before this one runs.
     if output_changes:keys.update(actions.output_pending)
-    change_outputs(keys,lambda:apply_preferences(new,prepared))
+    change_outputs(keys,lambda:apply_preferences(new,prepared),revoke_pending)
 def apply_preferences(new,prepared=None):
-    global prefs,hotkey,mic_hint,latest,scene,cloud_generation
+    global prefs,hotkey,mic_hint,latest,scene
     if prepared is None and new.speech_model!=prefs.speech_model and new.speech_model!=engine.speech_name:
+        # Retire requests before starting a potentially slow model load.
+        invalidate_requests(new,permission_generation)
         ticket=engine.reserve_speech()
         def ready(model):
             if ticket!=engine.speech_generation:return
@@ -1249,11 +1311,7 @@ def apply_preferences(new,prepared=None):
         duck.stop()
         duck.start(new.background_volume,max(0,speech.duration+speech.started-time.perf_counter()))
     rescale=new.live_scale!=prefs.live_scale or new.enlarge_text!=prefs.enlarge_text
-    for key in permission_generation:
-        if prefs.permissions.get(key)!=new.permissions.get(key):permission_generation[key]+=1
-    if (prefs.cloud_voice,prefs.cloud_vocabulary,prefs.vocabulary)!=(new.cloud_voice,new.cloud_vocabulary,new.vocabulary):
-        cloud_generation+=1
-        engine.cancel_cloud_transcription()
+    invalidate_requests(new,permission_generation)
     prefs=new
     restart_idle()
     if live is not None and rescale:

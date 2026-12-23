@@ -48,3 +48,39 @@ with patch.object(routing,'configured_key',return_value='test'), \
             except ValueError:pass
             else:raise AssertionError('Disabled screen selection was accepted')
 print('PASS: no second submission after timeout, connection failure or server error')
+
+# A synthetic CLI and its descendant keep inherited output handles open.
+# Both must die on timeout or permission revocation.
+import guarded,psutil,sys,time,subprocess,tempfile
+from pathlib import Path
+from child_env import child_env
+with tempfile.TemporaryDirectory() as directory:
+    root=Path(directory)
+    ready=root/'ready'
+    sent=root/'sent'
+    launcher="""
+import os,subprocess,sys,time
+from pathlib import Path
+child=subprocess.Popen([sys.executable,'-I','-S','-c','import time;time.sleep(30)'],
+                       stdout=sys.stdout,stderr=sys.stderr)
+Path('ready').write_text(f'{os.getpid()} {child.pid}')
+time.sleep(4)
+Path('sent').touch()
+"""
+    command=[sys._base_executable,'-I','-S','-c']
+    assert guarded.run_cli(command+['import sys;sys.stdout.buffer.write(sys.stdin.buffer.read())'],
+                           input=b'x'*100000,cwd=root,env=child_env(),timeout=5).stdout==b'x'*100000
+    for revoke in (True,False):
+        ready.unlink(missing_ok=True)
+        def check():routing.check_screen(None,lambda:not ready.exists())
+        started=time.monotonic()
+        try:
+            guarded.run_cli(command+[launcher],cwd=root,env=child_env(),timeout=8 if revoke else 1.5,
+                            input=b'synthetic',check=check if revoke else None)
+        except (routing.ScreenCancelled if revoke else subprocess.TimeoutExpired):pass
+        else:raise AssertionError('CLI escaped cancellation')
+        assert time.monotonic()-started<3 and not sent.exists()
+        for pid in map(int,ready.read_text().split()):
+            try:psutil.Process(pid).wait(timeout=2)
+            except psutil.NoSuchProcess:pass
+print('PASS: bounded CLI tree termination and screen cancellation')

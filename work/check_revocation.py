@@ -22,6 +22,41 @@ def test_models():
         resume.set();worker.join(3)
         assert outcomes==[False] and engine.speech_name=='small.en' and engine.whisper is old
 
+def test_pending_settings():
+    shared=replace(prefs,cloud_voice=True,permissions={**prefs.permissions,'look':'Automatic','note':'Automatic'})
+    save_preferences(shared)
+    started=threading.Event()
+    release=threading.Event()
+    def prepare(name):
+        started.set()
+        assert release.wait(5)
+        raise OSError('synthetic model unavailable')
+    target='base.en' if shared.speech_model!='base.en' else 'small.en'
+    update_settings=replace(shared,speech_model=target,cloud_voice=False,
+                            permissions={**shared.permissions,'look':'Blocked','note':'Blocked'})
+    def assert_revoked():
+        assert cloud_generation!=consent and not action_ui.authorized(globals(),grant,('look',),True)
+        assert cancel.called
+    with patch.object(engine,'speech_name',shared.speech_model),patch.object(engine,'prepare_speech',prepare), \
+         patch.object(engine,'cancel_cloud_transcription') as cancel:
+        for waiting in (False,True):
+            consent=cloud_generation
+            grant=action_ui.generation(globals(),('look',))
+            cancel.reset_mock();started.clear();release.clear()
+            try:
+                if waiting:
+                    with actions.output_commits['note']:
+                        save_preferences(update_settings)
+                        assert_revoked()
+                        assert not started.is_set()
+                    pump(.15)
+                else:save_preferences(update_settings)
+                assert started.wait(2)
+                assert_revoked()
+            finally:release.set()
+            idle()
+            assert prefs==shared
+
 def test_microphone():
     class Input:
         def __init__(self,**kw):self.callback=kw['callback']
@@ -521,7 +556,7 @@ def test_images():
         client.responses.create.side_effect=error
         with patch.object(action_ui,'_grab_image',return_value=Image.new('RGB',(16,16))), \
              patch.object(routing,'configured_key',return_value='test'),patch.object(routing,'api_client',prepare), \
-             patch.object(routing,'child_env',env),patch.object(routing.subprocess,'run') as send:
+             patch.object(routing,'codex_env',env),patch.object(routing,'run_cli') as send:
             if route=='Astra':globals()['astra_next']=True
             action_ui.dispatch(globals(),('look','read the screen'))
             pump(.75)
@@ -534,6 +569,7 @@ def test_images():
 
 try:
     test_models()
+    test_pending_settings()
     test_microphone()
     test_voice_transport()
     test_voice_cancel_in_transport()

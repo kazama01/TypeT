@@ -186,3 +186,67 @@ def resume(proc,stop=None):
     except BaseException:
         kernel.CloseHandle(proc.job)
         raise
+
+# Chat and background work can overlap. Limit only outstanding process creation.
+_cli_launch=threading.BoundedSemaphore(4)
+
+def run_cli(command,*,cwd,env,timeout,input=None,check=None,merge_error=False):
+    """Own the entire CLI tree until completion, cancellation or timeout."""
+    deadline=time.monotonic()+timeout
+    class Stop:
+        error=None
+        def is_set(self):
+            if self.error is None and check is not None:
+                try:check()
+                except Exception as exc:self.error=exc
+            return self.error is not None or time.monotonic()>=deadline
+        def validate(self):
+            if self.is_set():
+                if self.error is not None:raise self.error
+                raise subprocess.TimeoutExpired(command,timeout)
+    stop=Stop()
+    def create():
+        return spawn(command,cwd=str(cwd),env=env,creationflags=subprocess.CREATE_NO_WINDOW,
+                     stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                     stdout=subprocess.PIPE,stderr=subprocess.STDOUT if merge_error else subprocess.DEVNULL)
+    proc=launch_until(create,stop,deadline,_cli_launch)
+    if proc is None:stop.validate()
+    output=[]
+    errors=[]
+    threads=[]
+    def transfer(pipe,write):
+        try:
+            with pipe:
+                if write:pipe.write(input)
+                else:output.append(pipe.read())
+        except OSError as exc:errors.append(exc)
+    def start(pipe,write):
+        thread=threading.Thread(target=transfer,args=(pipe,write),daemon=True)
+        thread.start()
+        threads.append(thread)
+    job=None
+    try:
+        job=resume(proc,stop)
+        stop.validate()
+        start(proc.stdout,False)
+        if input is not None:
+            stop.validate()
+            start(proc.stdin,True)
+        while True:
+            stop.validate()
+            try:
+                code=proc.wait(timeout=.025)
+                break
+            except subprocess.TimeoutExpired:pass
+    finally:
+        # Descendants may still own inherited pipes. Terminate them before
+        # waiting for EOF. Never block cancellation on a pipe read or flush.
+        if job:kernel.CloseHandle(job)
+        proc.wait(timeout=2)
+        for thread in threads:thread.join(timeout=1)
+        if not threads:proc.stdout.close()
+        if input is not None and len(threads)<2:proc.stdin.close()
+    stop.validate()
+    if any(t.is_alive() for t in threads):raise TimeoutError('CLI pipe did not close')
+    if errors:raise errors[0]
+    return subprocess.CompletedProcess(command,code,output[0])

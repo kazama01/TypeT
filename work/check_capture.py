@@ -631,6 +631,16 @@ try:
             consent.assert_called_once()
             assert len(requests)==1 and requests[0]['local_screen'] is None
             requests.clear()
+        for replacement in (None,('different foreground',time.monotonic())):
+            def changed_during_consent(*args,**kwargs):
+                globals()['scene']=replacement
+                return True
+            with patch.object(messagebox,'askyesno',side_effect=changed_during_consent) as consent:
+                submit();idle()
+                consent.assert_called_once()
+                assert len(requests)==1 and requests[0]['local_screen'] is None
+                requests.clear()
+                scene=('synthetic OCR',time.monotonic())
         submit();idle()
         assert len(requests)==2 and requests[0]['local_screen'] is None
         assert requests[1]['local_screen']=='synthetic OCR' and not requests[1]['commands']

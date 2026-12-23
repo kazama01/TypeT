@@ -2,7 +2,8 @@
 import json,os,subprocess,sys,threading,time
 from pathlib import Path
 if __name__!='__main__':  # The -I -S child needs no process launcher.
-    from guarded import spawn,resume,kernel
+    from guarded import spawn,resume,kernel,launch_until
+    _launch={op:threading.Lock() for op in ('capture','inspect','click','resolve','search','owners')}
 
 class Cancelled(RuntimeError):pass
 
@@ -18,8 +19,17 @@ def run(operation,args,deadline,allowed=None,begin=None):
         if allowed is not None and not allowed():raise Cancelled()
         if time.monotonic()>=deadline:raise TimeoutError()
     check()
-    proc=spawn(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-               creationflags=subprocess.CREATE_NO_WINDOW|4,env=env)
+    class Stop:
+        def is_set(self):
+            return time.monotonic()>=deadline or (allowed is not None and not allowed())
+    stop=Stop()
+    def create():
+        return spawn(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                     creationflags=subprocess.CREATE_NO_WINDOW|4,env=env)
+    proc=launch_until(create,stop,deadline,_launch[operation])
+    if proc is None:
+        check()
+        raise Cancelled()
     job=None
     done=threading.Event()
     def monitor():
@@ -29,7 +39,7 @@ def run(operation,args,deadline,allowed=None,begin=None):
             if proc.poll() is None:proc.kill()
     watcher=threading.Thread(target=monitor,daemon=True)
     try:
-        job=resume(proc)
+        job=resume(proc,stop)
         watcher.start()
         check()
         proc.stdin.write(request);proc.stdin.flush()
