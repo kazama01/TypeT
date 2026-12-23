@@ -41,11 +41,14 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     deadline=time.monotonic()+CAPTURE_SECONDS
     running=False
     timer=None
+    changed=threading.Event()
+    def can_grab():
+        return not changed.is_set() and allowed()
     def grab():
         try:
-            if time.monotonic()>=deadline or not allowed():return None
-            image=_grab_image(deadline,allowed)
-            if time.monotonic()>=deadline:return None
+            if time.monotonic()>=deadline or not can_grab():return None
+            image=_grab_image(deadline,can_grab)
+            if time.monotonic()>=deadline or not can_grab():return None
             return image if scale is None else capture_size(image,scale)
         except Exception:
             return None
@@ -53,6 +56,7 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
         nonlocal timer
         if timer is None:return
         pending,timer=timer,None
+        g.pop('_cancel_capture',None)
         failed=False
         try:
             try:root.after_cancel(pending)
@@ -68,7 +72,7 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
         if failed:
             g['update']('Screen capture cleanup failed · Nothing sent.')
             return
-        if g.get('_capture_changed'):
+        if changed.is_set():
             g['update']('Type T window opened during capture · Nothing sent.')
             return
         if not allowed():
@@ -81,6 +85,10 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
             g['update']('Screen capture unavailable.')
             return
         ready(image)
+    def cancel():
+        # Map events run on Tk. Restore immediately while the helper reaps.
+        changed.set()
+        complete(None)
     def finished(image):
         nonlocal running
         running=False
@@ -89,7 +97,7 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     def start():
         nonlocal running
         if timer is None:return
-        if g.get('_capture_changed') or time.monotonic()>=deadline or not allowed():
+        if time.monotonic()>=deadline or not can_grab():
             complete(None);return
         def task():
             g['events'].put((finished,grab()))
@@ -97,7 +105,7 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
         try:threading.Thread(target=task,daemon=True).start()
         except RuntimeError:finished(None)
     timer=root.after(round(CAPTURE_SECONDS*1000),complete,None,True)
-    g['_capture_changed']=False
+    g['_cancel_capture']=cancel
     g['_capture_pending']='active'
     try:
         for window,_ in visible:window.attributes('-alpha',0)
@@ -272,17 +280,21 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
         update('Opening '+title+'…',True)
         error='Could not open '+title+'.'
         def prepared(plan):
-            # No Tk callbacks between the final permission check and Popen.
             if plan is None or not allowed():cancelled();return
+            if kind=='handoff':
+                try:root.clipboard_clear();root.clipboard_append(arg)
+                except tk.TclError:
+                    update('Could not copy the task. Skydive was not opened.');return
             try:name=actions.launch(plan,allowed)
-            except (OSError,ValueError):update(error);return
-            if name is None:cancelled();return
+            except (OSError,ValueError):
+                update('Task copied · Could not open Skydive. Open it and paste with Ctrl+V.' if kind=='handoff' else error)
+                return
+            if name is None:
+                if kind=='handoff':update('Task copied · Launch cancelled')
+                else:cancelled()
+                return
             if kind=='open':finish('Launch requested · '+name);return
-            if not allowed():cancelled();return
-            try:
-                root.clipboard_clear();root.clipboard_append(arg)
-                finish('Task copied · Paste into Skydive with Ctrl+V')
-            except tk.TclError:update('Could not copy the task.')
+            finish('Task copied · Paste into Skydive with Ctrl+V')
         g['worker'](lambda:actions.discover_app(key,allowed),prepared,error,cue='work')
     elif kind=='volume':
         actions.volume(arg)

@@ -36,12 +36,14 @@ def test_microphone():
         started=threading.Event()
         resume=threading.Event()
         send=Mock()
-        def create(*,model,file,timeout,keywords=None):return send(file)
-        def client(_):
+        from contextlib import asynccontextmanager
+        async def create(*,model,file,timeout,keywords=None):return send(file)
+        @asynccontextmanager
+        async def client(_,check):
             started.set()
             assert resume.wait(4)
-            return SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=create)))
-        with patch.object(routing,'configured_key',return_value='test'),patch.object(routing,'api_client',client), \
+            yield SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=create)))
+        with patch.object(routing,'configured_key',return_value='test'),patch.object(routing,'transcription_client',client), \
              patch.object(engine,'transcribe',return_value='local transcript') as local:
             field.delete(0,'end');record();record()
             assert started.wait(3)
@@ -61,21 +63,24 @@ def test_voice_transport():
         started=threading.Event()
         resume=threading.Event()
         requests=[]
-        def pause(request):
+        async def pause(request):
             if len(requests)+1==attempt:
                 started.set()
                 assert resume.wait(4)
-        def send(request):
+        async def send(request):
             requests.append(request)
             return httpx2.Response(503,json={'error':{'message':'retry'}})
         def offline(**options):
             options['event_hooks']['request'].insert(0,pause)
-            return httpx2.Client(transport=httpx2.MockTransport(send),**options)
-        with patch.object(routing,'configured_key',return_value='test-only'), \
-             patch.object(openai,'DefaultHttpxClient',offline),patch.object(routing,'_client',None), \
-             patch.object(engine,'transcribe',return_value='local transcript') as local:
-            client=routing.api_client('test-only')
+            return httpx2.AsyncClient(transport=httpx2.MockTransport(send),**options)
+        factory=routing.transcription_client
+        def retrying(key,check):
+            client=factory(key,check)
             client.max_retries=attempt-1
+            return client
+        with patch.object(routing,'configured_key',return_value='test-only'), \
+             patch.object(openai,'DefaultAsyncHttpxClient',offline),patch.object(routing,'transcription_client',retrying), \
+             patch.object(engine,'transcribe',return_value='local transcript') as local:
             field.delete(0,'end');record();record()
             assert started.wait(4)
             save_preferences(replace(shared,cloud_voice=False))
@@ -84,7 +89,57 @@ def test_voice_transport():
             assert len(requests)==attempt-1
             local.assert_called_once()
             assert field.get()=='local transcript'
-            client.close()
+
+def test_voice_deadline():
+    global submit
+    from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+    import openai
+    closed=threading.Event()
+    requests=[]
+    class SlowResponse(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            requests.append(self.path)
+            self.send_response(200)
+            self.send_header('Content-Type','application/json')
+            self.end_headers()
+            try:
+                for _ in range(80):
+                    self.wfile.write(b' ')
+                    time.sleep(.05)
+                self.wfile.write(b'{"text":"late cloud result"}')
+            except OSError:closed.set()
+    with ThreadingHTTPServer(('127.0.0.1',0),SlowResponse) as server:
+        thread=threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        factory=openai.AsyncOpenAI
+        http=openai.DefaultAsyncHttpxClient
+        def loopback(**kwargs):
+            kwargs['base_url']=f'http://127.0.0.1:{server.server_port}/v1'
+            return factory(**kwargs)
+        previous=submit
+        submit=Mock()
+        try:
+            save_preferences(replace(prefs,cloud_voice=True,auto_send=True))
+            with patch.object(openai,'AsyncOpenAI',loopback), \
+                 patch.object(openai,'DefaultAsyncHttpxClient',lambda **kw:http(trust_env=False,**kw)), \
+                 patch.object(routing,'configured_key',return_value='test-only'), \
+                 patch.object(engine,'TRANSCRIPTION_SECONDS',.8), \
+                 patch.object(engine,'transcribe',return_value='one local result') as local:
+                field.delete(0,'end')
+                start=time.monotonic()
+                record();record();idle()
+                assert time.monotonic()-start<2.5 and closed.wait(1)
+                pump(.25)
+                assert requests==['/v1/audio/transcriptions']
+                assert field.get()=='one local result' and 'temporarily' in last_recognizer
+                local.assert_called_once()
+                submit.assert_called_once()
+                field.delete(0,'end')
+        finally:
+            submit=previous
+            server.shutdown();thread.join(2)
 
 def test_images():
     for route in ('Luna','Astra','fallback'):
@@ -122,6 +177,7 @@ try:
     test_models()
     test_microphone()
     test_voice_transport()
+    test_voice_deadline()
     test_images()
     print('PASS: newest model wins, revoked audio, vocabulary and screen requests stayed local')
 finally:close()

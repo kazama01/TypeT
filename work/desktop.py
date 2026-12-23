@@ -164,9 +164,8 @@ except (sqlite3.Error,OSError):refresh_cost(None)
 def capturing():
     return globals().get('_capture_pending')=='active'
 def capture_map(event):
-    global _capture_changed
-    if capturing() and isinstance(event.widget,(tk.Toplevel,tk.Tk)):
-        _capture_changed=True
+    cancel=globals().get('_cancel_capture')
+    if cancel and isinstance(event.widget,(tk.Toplevel,tk.Tk)):cancel()
 app.bind_all('<Map>',capture_map,add='+')
 def preferences():
     if capturing():return

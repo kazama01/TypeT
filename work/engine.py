@@ -1,5 +1,5 @@
 import io,json,subprocess,os,sys,threading,base64,shutil,re,webbrowser,urllib.request
-import inspect
+import asyncio,inspect
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 root=Path(__file__).resolve().parent
@@ -40,6 +40,29 @@ def select_speech(name,*,ticket=None):
 VSR_VARIANT=re.compile(r'(?<!\w)(?:[pb][. -]*s[. -]*[lr]|v[. -]*s[. -]*l|the s[. -]*r|fierce art)(?!\w)',re.I)
 class CloudRevoked(Exception):pass
 
+TRANSCRIPTION_SECONDS=8
+async def cloud_transcription(key,recording,keywords,allowed):
+    loop=asyncio.get_running_loop()
+    deadline=loop.time()+TRANSCRIPTION_SECONDS
+    def check():
+        if allowed is not None and not allowed():raise CloudRevoked()
+        if loop.time()>=deadline:raise TimeoutError()
+    # A per-read timeout alone allows an endless trickle of response bytes.
+    # Cancel the request and finish closing the client before local fallback.
+    async with asyncio.timeout_at(deadline):
+        async with routing.transcription_client(key,check) as client:
+            create=client.audio.transcriptions.create
+            hints={}
+            if keywords:
+                params=inspect.signature(create).parameters
+                if 'keywords' in params:hints['keywords']=keywords
+                elif 'prompt' in params:hints['prompt']=', '.join(keywords)
+                else:raise TypeError('Transcription vocabulary unsupported')
+            check()
+            result=await create(model='gpt-transcribe',file=recording,timeout=TRANSCRIPTION_SECONDS,**hints)
+            check()
+            return result
+
 def recognize(buf,prefs,cloud_allowed=None):
     with speech_lock:model,source=whisper,speech_name
     if prefs.cloud_voice:
@@ -49,20 +72,8 @@ def recognize(buf,prefs,cloud_allowed=None):
             vocabulary=prefs.vocabulary if prefs.cloud_vocabulary else ''
             keywords=[s.strip() for s in vocabulary.split(',') if s.strip()]
             if 'VSR' in keywords:keywords=list(dict.fromkeys(keywords+['BSR','PSL']))
-            create=routing.api_client(key).audio.transcriptions.create
-            hints={}
-            if keywords:
-                params=inspect.signature(create).parameters
-                if 'keywords' in params:hints['keywords']=keywords
-                elif 'prompt' in params:hints['prompt']=', '.join(keywords)
-                else:raise TypeError('Transcription vocabulary unsupported')
             recording=('voice.wav',buf.getvalue(),'audio/wav')
-            def check_consent():
-                if cloud_allowed is not None and not cloud_allowed():raise CloudRevoked()
-            check_consent()
-            token=routing.before_send.set(check_consent)
-            try:result=create(model='gpt-transcribe',file=recording,timeout=8,**hints)
-            finally:routing.before_send.reset(token)
+            result=asyncio.run(cloud_transcription(key,recording,keywords,cloud_allowed))
         except Exception as exc:
             code=getattr(exc,'status_code',None)
             # The SDK wraps errors from request hooks as APIConnectionError.

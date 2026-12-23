@@ -21,24 +21,25 @@ def say(text):
     field.delete(0,'end');record();record();idle();pump()
 def verify_cloud():
     import io
-    from unittest.mock import create_autospec,patch
-    from openai.resources.audio.transcriptions import Transcriptions
+    from unittest.mock import create_autospec,patch,AsyncMock
+    from openai.resources.audio.transcriptions import AsyncTranscriptions
+    from inspect import unwrap
     cloud=replace(ms.Settings(),cloud_voice=True,vocabulary='PrivateProject, Unity')
     buf=io.BytesIO(b'test')
     result=SimpleNamespace(text='Unity',usage=SimpleNamespace(seconds=1))
     with patch.object(routing,'configured_key',return_value='test'), \
-         patch.object(routing,'api_client') as client, \
+         patch.object(routing,'transcription_client') as client, \
          patch.object(routing.spending,'summary',return_value=None), \
          patch.object(engine,'transcribe',return_value='local') as local:
-        api=client.return_value.audio.transcriptions
-        api.create=create_autospec(Transcriptions.create,return_value=result).__get__(api,Transcriptions)
+        api=client.return_value.__aenter__.return_value.audio.transcriptions
+        api.create=create_autospec(unwrap(AsyncTranscriptions.create),return_value=result).__get__(api,AsyncTranscriptions)
         assert engine.recognize(buf,cloud)==('Unity','GPT-Transcribe')
         assert not {'keywords','prompt'} & api.create.call_args.kwargs.keys()
         shared=replace(cloud,cloud_vocabulary=True)
         assert engine.recognize(buf,shared)==('Unity','GPT-Transcribe')
         assert 'Unity' in api.create.call_args.kwargs['keywords']
         prompts=[]
-        def legacy(*,model,file,timeout,prompt=None):
+        async def legacy(*,model,file,timeout,prompt=None):
             prompts.append(prompt)
             return result
         api.create=legacy
@@ -48,7 +49,7 @@ def verify_cloud():
         local.assert_not_called()
         for missing in ({},{'text':None},{'text':42},{'text':'   '}):
             buf.seek(0,2)
-            api.create=lambda **kwargs:SimpleNamespace(usage=result.usage,**missing)
+            api.create=AsyncMock(return_value=SimpleNamespace(usage=result.usage,**missing))
             text,source=engine.recognize(buf,cloud)
             assert text=='local' and 'Local fallback' in source and buf.tell()==0
             local.assert_called_with(buf,cloud.vocabulary,engine.whisper)
@@ -56,7 +57,7 @@ def verify_cloud():
         conflict.status_code=409
         for exc,reason in ((TypeError(),'settings'),(TimeoutError(),'temporarily'),(conflict,'temporarily')):
             buf.seek(0,2)
-            def failed(*,model,file,timeout,prompt=None):raise exc
+            async def failed(*,model,file,timeout,prompt=None):raise exc
             api.create=failed
             text,source=engine.recognize(buf,cloud)
             assert text=='local' and reason in source and buf.tell()==0
@@ -64,13 +65,13 @@ def verify_cloud():
     def fake_model(name):
         return SimpleNamespace(transcribe=lambda *a,**kw:([SimpleNamespace(text=name)],None))
     first,second=fake_model('first'),fake_model('second')
-    def switch_during_request(**kwargs):
+    async def switch_during_request(**kwargs):
         engine.select_speech('base.en')
         raise TimeoutError()
     with patch.object(engine,'whisper',first),patch.object(engine,'speech_name','small.en'), \
          patch.object(engine,'WhisperModel',return_value=second), \
-         patch.object(routing,'configured_key',return_value='test'),patch.object(routing,'api_client') as client:
-        client.return_value.audio.transcriptions.create=switch_during_request
+         patch.object(routing,'configured_key',return_value='test'),patch.object(routing,'transcription_client') as client:
+        client.return_value.__aenter__.return_value.audio.transcriptions.create=switch_during_request
         recognized,source=engine.recognize(buf,cloud)
         assert recognized=='first' and 'Local fallback' in source
         assert engine.recognize(buf,replace(cloud,cloud_voice=False))==('second','base.en')

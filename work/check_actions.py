@@ -544,11 +544,21 @@ time.sleep(30)"""
             root.clipboard_clear.assert_not_called()
             root.clipboard_append.assert_not_called()
     save_preferences(replace(prefs,permissions=actions.defaults()))
+    actions.launch.reset_mock()
+    for failure in ('clipboard_clear','clipboard_append'):
+        with patch.object(root,failure,side_effect=tk.TclError('busy')):
+            run(task);idle()
+            assert 'Could not copy' in status['text'] and field.get()==task
+            actions.launch.assert_not_called()
+    root.clipboard_append.reset_mock()
+    run(task);idle()
+    root.clipboard_append.assert_called_once_with('keep this task for retry')
+    actions.launch.assert_called_once_with('skydive',ANY)
+    root.clipboard_append.reset_mock()
     actions.launch.side_effect=FileNotFoundError()
     run(task);idle()
-    assert 'Could not open Skydive' in status['text']
-    root.clipboard_clear.assert_not_called()
-    root.clipboard_append.assert_not_called()
+    assert 'Task copied' in status['text'] and 'Could not open Skydive' in status['text']
+    root.clipboard_append.assert_called_once_with('keep this task for retry')
     assert field.get()==task and str(field['state'])=='normal'
     assert not actions.parse('Do not open Rider') and not actions.parse('What does take a screenshot mean?')
     print('PASS: all permissions, commands, local files, no command recursion')

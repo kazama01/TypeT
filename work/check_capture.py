@@ -261,6 +261,29 @@ try:
     assert failures and not delivered and not busy and not _capture_pending
     assert 'cleanup failed' in status['text'] and app.attributes('-alpha')==alpha
     assert other.attributes('-alpha')==1
+    started=threading.Event()
+    cancelled=threading.Event()
+    release=threading.Event()
+    def until_cancelled(deadline,allowed):
+        started.set()
+        while allowed() and time.monotonic()<deadline:time.sleep(.01)
+        cancelled.set()
+        release.wait(3)
+        return Image.new('RGB',(8,8))
+    with patch.object(action_ui,'_grab_image',side_effect=until_cancelled) as grab:
+        update('Capturing',True)
+        action_ui.capture_hidden(globals(),[app],None,delivered.append,delay=0)
+        pump(.12)
+        assert started.is_set() and app.attributes('-alpha')==0
+        popup=tk.Toplevel(app)
+        pump(.18)
+        assert cancelled.is_set() and app.attributes('-alpha')==alpha and not busy
+        assert _capture_pending=='expired' and not delivered
+        action_ui.capture_hidden(globals(),[app],None,delivered.append,delay=0)
+        assert grab.call_count==1 and 'still running' in status['text']
+        popup.destroy()
+        release.set();pump(.2)
+        assert not _capture_pending and not delivered
     with patch.object(action_ui,'_grab_image',return_value=Image.new('RGB',(100,100))) as once:
         update('Capturing',True)
         def request():action_ui.capture_hidden(globals(),[app],None,delivered.append)
