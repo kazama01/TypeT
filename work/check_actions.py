@@ -9,6 +9,7 @@ actions.folder=lambda name:base/name
 fake=Image.new('RGB',(120,80),'blue')
 action_ui._grab_image=Mock(return_value=fake)
 real_discover=actions.discover_app
+real_launch=actions.launch
 actions.discover_app=Mock(side_effect=lambda name,allowed:name)
 actions.launch=Mock(side_effect=lambda name,allowed:'Skydive' if allowed() else None)
 actions.volume=Mock()
@@ -282,6 +283,24 @@ try:
     def change_mode(key,mode):
         global prefs
         prefs=replace(original,permissions={**original.permissions,key:mode})
+    def slow_launch(key,allowed):
+        assert threading.current_thread()!=threading.main_thread()
+        started.set()
+        assert gate.wait(3)
+        return real_launch(('Skydive',['test-only'],{}),allowed)
+    for revoke in (False,True):
+        started.clear();gate.clear()
+        with patch.object(actions,'launch',slow_launch),patch.object(actions.subprocess,'Popen') as spawn:
+            run('Open Skydive');pump(.15)
+            assert busy and started.is_set()
+            tick=Mock()
+            root.after(15,tick);pump(.1)
+            tick.assert_called_once()
+            if revoke:change_mode('open','Blocked')
+            gate.set();idle()
+            assert spawn.call_count==int(not revoke)
+            assert ('cancelled' if revoke else 'Launch requested') in status['text']
+        prefs=original
     processes=[]
     popen=actions.subprocess.Popen
     def slow_discovery(command,**kwargs):

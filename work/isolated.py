@@ -91,6 +91,9 @@ def main():
             identity=raw[4]
             target=(*raw[:4],(tuple(identity[0]),*identity[1:]))
             result=target[2]!=parent and actions.click(point,target,args[2],begin,parent)
+    elif operation=='resolve':
+        import socket
+        result=socket.getaddrinfo(*args)
     elif operation=='search':
         from file_search import matches
         result=matches(*args)

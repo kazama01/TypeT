@@ -296,7 +296,7 @@ def discover_app(name,allowed=lambda:True):
     return app['Name'],[str(system/'explorer.exe'),'shell:AppsFolder\\'+app['AppID']],child_env()
 
 def launch(plan,allowed):
-    # The caller returns to Tk before checking permissions and launching.
+    # Permissions may have changed since Tk scheduled this worker.
     name,command,env=plan
     if not allowed():return None
     subprocess.Popen(command,env=env)

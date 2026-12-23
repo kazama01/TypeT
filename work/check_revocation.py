@@ -163,8 +163,37 @@ def test_voice_executor_deadline():
         assert field.get()=='local once'
         field.delete(0,'end')
 
+def test_voice_accounting():
+    import asyncio
+    from contextlib import asynccontextmanager
+    closing=threading.Event()
+    async def create(**kwargs):
+        return SimpleNamespace(text='stale cloud result',usage=SimpleNamespace(seconds=3))
+    @asynccontextmanager
+    async def client(key,check):
+        yield SimpleNamespace(audio=SimpleNamespace(transcriptions=SimpleNamespace(create=create)))
+        closing.set()
+        await asyncio.sleep(4)
+    save_preferences(replace(prefs,cloud_voice=True,cloud_vocabulary=False,auto_send=False))
+    with patch.object(routing,'configured_key',return_value='test-only'), \
+         patch.object(routing,'transcription_client',client), \
+         patch.object(routing.spending,'path',Path(scratch.name)/'voice-cost.db'), \
+         patch.object(engine,'TRANSCRIPTION_SECONDS',.55), \
+         patch.object(engine,'transcribe',return_value='local only') as local:
+        field.delete(0,'end')
+        record();record()
+        assert closing.wait(1)
+        request=engine._active_cloud
+        idle()
+        assert request.done.wait(1) and field.get()=='local only'
+        local.assert_called_once()
+        count,_,_,last=routing.spending.summary()
+        assert count==1 and last[1:3]==('gpt-transcribe',3000)
+        field.delete(0,'end')
+
 def test_voice_deadline():
     global submit
+    import isolated,sys
     from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
     import openai
     closed=threading.Event()
@@ -189,7 +218,7 @@ def test_voice_deadline():
         factory=openai.AsyncOpenAI
         http=openai.DefaultAsyncHttpxClient
         def loopback(**kwargs):
-            kwargs['base_url']=f'http://127.0.0.1:{server.server_port}/v1'
+            kwargs['base_url']=f'http://localhost:{server.server_port}/v1'
             return factory(**kwargs)
         previous=submit
         submit=Mock()
@@ -200,6 +229,28 @@ def test_voice_deadline():
                  patch.object(routing,'configured_key',return_value='test-only'), \
                  patch.object(engine,'TRANSCRIPTION_SECONDS',.8), \
                  patch.object(engine,'transcribe',return_value='one local result') as local:
+                # Exercise the installed SDK's resolver, including real process
+                # shutdown. Only the first lookup is replaced by a stalled job.
+                children=[]
+                started=threading.Event()
+                spawn=isolated.Popen
+                def stalled(argv,**options):
+                    children.append(spawn([sys._base_executable,'-I','-S','-c',
+                                           'import time;time.sleep(30)'],**options))
+                    started.set()
+                    return children[-1]
+                with patch.object(isolated,'Popen',stalled):
+                    field.delete(0,'end')
+                    record();record()
+                    assert started.wait(2)
+                    request=engine._active_cloud
+                    idle()
+                    assert request.done.wait(1) and engine._active_cloud is None
+                    assert len(children)==1 and children[0].poll() is not None
+                    assert not requests and field.get()=='one local result'
+                    local.assert_called_once()
+                    submit.assert_called_once()
+                local.reset_mock();submit.reset_mock()
                 field.delete(0,'end')
                 start=time.monotonic()
                 record();record();idle()
@@ -252,6 +303,7 @@ try:
     test_voice_transport()
     test_voice_cancel_in_transport()
     test_voice_executor_deadline()
+    test_voice_accounting()
     test_voice_deadline()
     test_images()
     print('PASS: newest model wins, revoked audio, vocabulary and screen requests stayed local')

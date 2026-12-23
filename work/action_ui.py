@@ -285,10 +285,9 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
                 try:root.clipboard_clear();root.clipboard_append(arg)
                 except tk.TclError:
                     update('Could not copy the task. Skydive was not opened.');return
-            try:name=actions.launch(plan,allowed)
-            except (OSError,ValueError):
-                update('Task copied · Could not open Skydive. Open it and paste with Ctrl+V.' if kind=='handoff' else error)
-                return
+            failure='Task copied · Could not open Skydive. Open it and paste with Ctrl+V.' if kind=='handoff' else error
+            g['worker'](lambda:actions.launch(plan,allowed),launched,failure)
+        def launched(name):
             if name is None:
                 if kind=='handoff':update('Task copied · Launch cancelled')
                 else:cancelled()

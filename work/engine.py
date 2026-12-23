@@ -70,8 +70,26 @@ class CloudRequest:
             try:task.get_loop().call_soon_threadsafe(task.cancel)
             except RuntimeError:pass  # The worker already closed its loop.
 
+    async def resolve(self,host,port,*,family=0,type=0,proto=0,flags=0):
+        import isolated,socket
+        self.check()
+        if isinstance(host,bytes):host=host.decode('ascii')
+        if isinstance(port,bytes):port=port.decode('ascii')
+        args=[host,port,family,type,proto,flags]
+        try:
+            rows=await asyncio.to_thread(isolated.run,'resolve',args,self.deadline,
+                                         lambda:not self.cancelled.is_set())
+        except (RuntimeError,OSError) as exc:
+            self.check()
+            raise socket.gaierror('Transcription lookup failed') from exc
+        self.check()
+        return [(af,kind,protocol,canon,tuple(addr)) for af,kind,protocol,canon,addr in rows]
+
     async def send(self,key,recording,keywords):
         self.task=asyncio.current_task()
+        # Only this recording uses this loop. Keep native DNS in a killable
+        # helper so loop shutdown never has to wait for a stuck system lookup.
+        self.task.get_loop().getaddrinfo=self.resolve
         self.check()
         async with routing.transcription_client(key,self.check) as client:
             create=client.audio.transcriptions.create
@@ -83,6 +101,11 @@ class CloudRequest:
                 else:raise TypeError('Transcription vocabulary unsupported')
             self.check()
             result=await create(model='gpt-transcribe',file=recording,timeout=TRANSCRIPTION_SECONDS,**hints)
+            # Delivery can still time out or be revoked during client cleanup.
+            try:
+                stats=routing.spending.summary(audio_seconds=result.usage.seconds)
+                routing.spending.changes.put(stats)
+            except Exception:routing.spending.changes.put(None)
             self.check()
             return result
 
@@ -98,8 +121,7 @@ class CloudRequest:
 
     def transcribe(self,key,recording,keywords):
         global _active_cloud
-        # asyncio.run may wait for a cancelled DNS lookup during shutdown.
-        # Only one worker may own that cleanup. Never queue another upload.
+        # Never queue another upload while the preceding session is closing.
         self.check()
         with _cloud_lock:
             if _active_cloud is not None:raise TimeoutError('Previous transcription still closing')
@@ -141,10 +163,6 @@ def recognize(buf,prefs,cloud_allowed=None):
                 source='Local fallback · Cloud temporarily unavailable'
             else:raise
         else:
-            try:
-                stats=routing.spending.summary(audio_seconds=result.usage.seconds)
-                routing.spending.changes.put(stats)
-            except Exception:routing.spending.changes.put(None)
             text=getattr(result,'text',None)
             if isinstance(text,str) and text.strip():return text.strip(),'GPT-Transcribe'
             source='Local fallback · No cloud speech detected'
