@@ -82,6 +82,7 @@ def cancel_astra(event=None):
     elif web_sources and 'Sources' in route_info.get():show_sources()
 
 def show_sources():
+    if capturing():return
     parent=pet.chat if globals().get('pet') and pet.active else app
     win=tk.Toplevel(parent);win.transient(parent);win.title('Type T · Codex web results')
     win.configure(bg=bg,padx=18,pady=14)
@@ -139,6 +140,7 @@ def refresh_cost(stats):
     recent=f'Last ${last[0]/1e9:.7f}' if last else 'No calls logged'
     meter.set(f'API est.  ·  {recent}  ·  Total ${total:.7f}')
 def costs(event=None):
+    if capturing():return
     info='No estimate available.'
     if usage_stats:
         count,total,today,last=usage_stats
@@ -159,7 +161,15 @@ def costs(event=None):
         '\n\nMetered API calls on this PC since tracking began. Includes model routing and transcription. Excludes Codex, earlier calls, credits and tax. Check OpenAI Usage for billing.')
 try:refresh_cost(spending.summary())
 except (sqlite3.Error,OSError):refresh_cost(None)
+def capturing():
+    return globals().get('_capture_pending')=='active'
+def capture_map(event):
+    global _capture_changed
+    if capturing() and isinstance(event.widget,(tk.Toplevel,tk.Tk)):
+        _capture_changed=True
+app.bind_all('<Map>',capture_map,add='+')
 def preferences():
+    if capturing():return
     return mic_settings.dialog(globals())
 settings_row=row()
 button(settings_row,'Settings',preferences).pack(side='right')
@@ -170,6 +180,7 @@ costlabel.bind('<Button-1>',costs)
 footer=label(app,'',9,'#725f5a')
 footer.pack(pady=(3,8))
 def show_notes(event=None):
+    if capturing():return
     if astra_notes:messagebox.showinfo('Astra',astra_notes)
 footer.bind('<Button-1>',show_notes)
 events=queue.Queue();history=[];shot=None;audio=None;stream=None;output=None;playing=0;busy=False
@@ -264,7 +275,7 @@ def report_vision(result):
     liveinfo.config(text=mode+f' · {prefs.live_scale}%\nPreview shared text',fg=clay,cursor='hand2')
 
 def read_scene(event=None):
-    if live is None:return
+    if live is None or capturing():return
     win=tk.Toplevel(app);win.transient(app);win.title('Local vision  ·  '+vision_mode.get())
     win.configure(bg=bg);win.resizable(False,False)
     caption=label(win,'',11);caption.pack(padx=18,pady=16)

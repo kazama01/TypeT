@@ -160,15 +160,23 @@ def save_image(image,allowed=None):
         if temporary is not None:temporary.unlink(missing_ok=True)
     return path
 
+_note_writer=threading.Lock()
 def append_note(text,allowed=None):
     if allowed is not None and not allowed():return None
     path=output_directory('Documents')/'Notes.txt'
-    if path.is_symlink():raise OSError()
-    with output_commit:
-        if allowed is not None and not allowed():return None
-        # Closing the buffered writer is part of the authorized operation.
-        with path.open('a',encoding='utf8') as f:
-            f.write(text+'\n')
+    data=(text+os.linesep).encode('utf8')
+    # Only note workers queue behind disk I/O. Settings can revoke queued
+    # writes even when a previous write or close is still in progress.
+    with _note_writer:
+        with output_commit:
+            if allowed is not None and not allowed():return None
+        check_directory(path.parent)
+        if path.is_symlink():raise OSError()
+        with path.open('ab',buffering=0) as f:
+            # Authorize one unbuffered append. Nothing is flushed on close.
+            with output_commit:
+                if allowed is not None and not allowed():return None
+            if f.write(data)!=len(data):raise OSError('Incomplete note')
     return path
 
 SEARCH_SECONDS=8

@@ -39,24 +39,39 @@ class Endpoint:
 class MicKey:
     # Give WM_HOTKEY its own message queue so Tk cannot consume the event.
     STARTUP_TIMEOUT=1
+    # A timed-out RegisterHotKey may still own the chord until its thread
+    # returns from Windows and unregisters it. Only its successor waits.
+    _cleanup={}
+    _lock=threading.Lock()
+    @classmethod
+    def cleanup_pending(cls,combo):
+        with cls._lock:return combo in cls._cleanup
+
     def __init__(self,callback,modifiers=3,key=0x54):
         self.combo=(modifiers,key)
         self.ready=threading.Event()
         self.retiring=threading.Event()
         self.active=False
         if not key:return
-        self.startup=threading.Lock()
-        self.thread=threading.Thread(target=self.run,args=(callback,),daemon=True)
+        self._done=False
+        with self._lock:previous=self._cleanup.get(self.combo)
+        self.thread=threading.Thread(target=self.run,args=(callback,previous),daemon=True)
         self.thread.start()
+        if previous is not None:return
         if not self.ready.wait(self.STARTUP_TIMEOUT):
-            with self.startup:
+            with self._lock:
                 self.retiring.set()
                 self.active=False
+                if not self._done:
+                    self._cleanup[self.combo]=self.thread
 
-    def run(self,callback):
+    def run(self,callback,previous):
         registered=False
         try:
             try:
+                if previous is not None:
+                    while previous.is_alive():
+                        if self.retiring.wait(.02):return
                 user=ctypes.windll.user32
                 self.tid=ctypes.windll.kernel32.GetCurrentThreadId()
                 msg=wintypes.MSG()
@@ -64,7 +79,7 @@ class MicKey:
                 mods,key=self.combo
                 if self.retiring.is_set():return
                 registered=bool(user.RegisterHotKey(None,1,0x4000|mods,key))
-                with self.startup:
+                with self._lock:
                     if not registered or self.retiring.is_set():return
                     self.active=True
             except Exception:
@@ -81,10 +96,20 @@ class MicKey:
         finally:
             try:
                 if registered:user.UnregisterHotKey(None,1)
-            finally:self.active=False
+            finally:
+                with self._lock:
+                    self.active=False
+                    self._done=True
+                    if self._cleanup.get(self.combo) is self.thread:
+                        del self._cleanup[self.combo]
 
     def close(self):
-        self.retiring.set()
+        with self._lock:
+            self.retiring.set()
+            if not self.active:
+                if self.combo[1] and not self._done:
+                    self._cleanup.setdefault(self.combo,self.thread)
+                return
         if self.active:
             ctypes.windll.user32.PostThreadMessageW(self.tid,0x12,0,0)
             # Wait for UnregisterHotKey and thread exit before publishing a replacement.

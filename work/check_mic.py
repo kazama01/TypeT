@@ -31,6 +31,38 @@ finally:
     pending.join(2)
 assert not old.active and len(switched)==1
 switched[0].close()
+# Let Windows actually reserve the chord before the startup deadline, but
+# delay the result until a successor has been requested on the same thread.
+native=ctypes.windll.user32.RegisterHotKey
+held=threading.Event()
+resume=threading.Event()
+pressed=threading.Event()
+calls=[]
+def delay_result(*args):
+    result=native(*args)
+    if not held.is_set():
+        assert result
+        held.set()
+        assert resume.wait(3)
+    return result
+def press():
+    calls.append(True)
+    pressed.set()
+with patch.object(ctypes.windll.user32,'RegisterHotKey',delay_result),patch.object(MicKey,'STARTUP_TIMEOUT',.25):
+    first=MicKey(press,7,mic_settings.KEYS['F10'])
+    assert held.is_set() and not first.active and MicKey.cleanup_pending(first.combo)
+    first.close()
+    second=MicKey(press,*first.combo)
+    try:
+        assert not second.ready.is_set()
+        resume.set()
+        assert second.ready.wait(2) and second.active and not first.thread.is_alive()
+        assert ctypes.windll.user32.PostThreadMessageW(second.tid,0x312,1,0)
+        assert pressed.wait(1)
+    finally:
+        resume.set()
+        second.close()
+    assert calls==[True] and not MicKey.cleanup_pending(first.combo)
 mic_settings.FILE.write_text(json.dumps(asdict(mic_settings.Settings(key='F9',mods=7))))
 spending.path=Path(scratch.name)/'usage.db'
 exec(Path('test_pet_controls.py').read_text(encoding='utf8').split('def fake(')[0])

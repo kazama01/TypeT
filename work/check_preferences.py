@@ -1,6 +1,7 @@
 import mic_settings as ms,tempfile
 from pathlib import Path
 from dataclasses import replace
+from unittest.mock import patch
 scratch=tempfile.TemporaryDirectory()
 ms.FILE=Path(scratch.name)/'config.json'
 assert ms.load()==ms.Settings()
@@ -51,7 +52,14 @@ try:
     combos[0].set('F9');combos[1].set('1.5 s')
     next(c for c in widgets(w) if isinstance(c,ms.ttk.Notebook)).select(1)
     combos[3].current(1);combos[4].current(1)
-    click(w,'Save')
+    beats=[]
+    with patch.object(ms.MicKey,'cleanup_pending',return_value=True) as pending:
+        w.after(20,lambda:beats.append(True))
+        click(w,'Save')
+        assert beats and w.winfo_exists() and not hotkey.active
+        pending.return_value=False
+        pump(.2)
+    assert not w.winfo_exists()
     assert hotkey.active and prefs.key=='F9' and prefs.pause==1500 and not prefs.auto_send
     assert prefs==ms.load() and prefs.live_scale==75 and prefs.manual_scale==100
     old=hotkey

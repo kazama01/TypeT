@@ -106,6 +106,7 @@ def apply(old,new,callback):
     binding=old if reuse else new.register(on_press)
     # Retry an occupied startup shortcut, but let unrelated preferences save.
     if new.enabled and not binding.active and combo!=old.combo:
+        binding.close()
         raise ValueError('Shortcut unavailable. Try another combination.')
     temporary=None
     try:
@@ -275,7 +276,11 @@ def dialog(g):
         sync()
     populate(g['prefs'])
     if enabled.get() and not g['hotkey'].active:error.config(text='Shortcut unavailable. Choose another or retry Save.')
+    pending=None
     def save():
+        nonlocal pending
+        waiting,remaining=pending or (None,80)
+        pending=None
         try:
             low,high=int(minimum.get()),int(maximum_idle.get())
             if not 1<=low<high<=180:raise ValueError()
@@ -293,6 +298,20 @@ def dialog(g):
                      next(k for k,v in shot_sizes.items() if v==manual.get()),enlarge.get(),
                      {k:v.get() for k,v in permissions.items()},speech_model.get(),vocabulary.get().strip(),review.get(),background_volume.get(),web_mode.get(),
                      idle_mode.get(),low,high,cloud_voice.get(),cloud_vocabulary.get())
+        if waiting is not None and waiting!=new:
+            error.config(text='Settings changed. Press Save to confirm.');return
+        if new.enabled and MicKey.cleanup_pending((new.mods,KEYS[new.key])):
+            if not remaining:
+                error.config(text='Shortcut still busy. Retry Save or choose another.');return
+            # Leave the old shortcut in place and keep Cancel responsive.
+            error.config(text='Waiting for the previous shortcut to be released…')
+            save_button.config(state='disabled')
+            pending=(new,remaining-1)
+            def retry():
+                save_button.config(state='normal')
+                save_button.invoke()
+            win.after(50,retry)
+            return
         try:g['save_preferences'](new)
         except ValueError as e:error.config(text=str(e));return
         except OSError:error.config(text='Could not save settings. Check local storage.');return
@@ -300,7 +319,8 @@ def dialog(g):
     bar=line(10)
     button=g['button']
     button(bar,'Defaults',lambda:populate(Settings())).pack(side='left')
-    button(bar,'Save',save,True).pack(side='right')
+    save_button=button(bar,'Save',save,True)
+    save_button.pack(side='right')
     button(bar,'Cancel',win.destroy).pack(side='right',padx=6)
     win.bind('<Escape>',lambda e:win.destroy())
     win.update_idletasks()

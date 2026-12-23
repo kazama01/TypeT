@@ -30,8 +30,14 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
         return
     # Tk deiconify activates windows on Windows. Keep their mapping and Z order
     # intact so switching apps while the worker runs never redirects typing.
-    visible=[(w,w.attributes('-alpha')) for w in windows if w.winfo_ismapped()]
     root=g['app']
+    def toplevels(parent):
+        for child in parent.winfo_children():
+            if isinstance(child,tk.Toplevel):yield child
+            yield from toplevels(child)
+    # Include existing auxiliary windows, even when owned by the pet chat.
+    candidates=dict.fromkeys([*windows,root,*toplevels(root)])
+    visible=[(w,w.attributes('-alpha')) for w in candidates if w.winfo_ismapped()]
     deadline=time.monotonic()+CAPTURE_SECONDS
     running=False
     timer=None
@@ -62,6 +68,9 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
         if failed:
             g['update']('Screen capture cleanup failed · Nothing sent.')
             return
+        if g.get('_capture_changed'):
+            g['update']('Type T window opened during capture · Nothing sent.')
+            return
         if not allowed():
             g['update']('Command cancelled · Chat or permissions changed')
             return
@@ -80,7 +89,7 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     def start():
         nonlocal running
         if timer is None:return
-        if time.monotonic()>=deadline or not allowed():
+        if g.get('_capture_changed') or time.monotonic()>=deadline or not allowed():
             complete(None);return
         def task():
             g['events'].put((finished,grab()))
@@ -88,6 +97,7 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
         try:threading.Thread(target=task,daemon=True).start()
         except RuntimeError:finished(None)
     timer=root.after(round(CAPTURE_SECONDS*1000),complete,None,True)
+    g['_capture_changed']=False
     g['_capture_pending']='active'
     try:
         for window,_ in visible:window.attributes('-alpha',0)

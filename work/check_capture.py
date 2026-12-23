@@ -93,14 +93,38 @@ try:
             resume.set();thread.join(3)
     assert len(updates)==4 and results==[None,None] and not list(directory.iterdir())
     assert not (base/'Documents'/'Type T'/'Notes.txt').exists()
-    writer=Mock()
-    def flush(*args):assert commit.locked()
-    with patch.object(Path,'open') as opened:
-        opened.return_value.__enter__.return_value=writer
-        opened.return_value.__exit__.side_effect=flush
-        actions.append_note('example')
-        writer.write.assert_called_once_with('example\n')
-        opened.return_value.__exit__.assert_called_once()
+    # A blocked close must not hold the permission lock. Revoke a second
+    # note queued behind that close while continuing to pump Tk.
+    waiting.clear();resume.clear();results.clear()
+    epoch=action_ui.generation(globals(),('note',))
+    actual_open=Path.open
+    writes=[]
+    class SlowNote:
+        def __enter__(self):return self
+        def write(self,data):
+            writes.append(data)
+            return len(data)
+        def __exit__(self,*args):
+            waiting.set()
+            resume.wait(3)
+    def open_note(path,*args,**kw):
+        if path.name!='Notes.txt':return actual_open(path,*args,**kw)
+        assert args==('ab',) and kw=={'buffering':0}
+        return SlowNote()
+    with patch.object(Path,'open',open_note):
+        first_note=threading.Thread(target=publish)
+        second_note=threading.Thread(target=publish)
+        first_note.start()
+        assert waiting.wait(2) and not commit.locked()
+        second_note.start()
+        beats=[]
+        app.after(10,lambda:beats.append(True))
+        save_preferences(replace(original,permissions={**original.permissions,'note':'Blocked'}))
+        pump(.12)
+        assert beats and first_note.is_alive()
+        resume.set();first_note.join(2);second_note.join(2)
+        assert len(writes)==1 and results.count(None)==1 and len(results)==2
+    save_preferences(original)
     def check_rename(*args):
         assert commit.locked()
         raise PermissionError()
@@ -281,11 +305,33 @@ try:
         assert not busy and str(send['state'])=='normal' and field.get()=='private draft'
         assert 'unavailable' in status['text']
     with patch.object(action_ui.messagebox,'askyesno',return_value=True):
+        auxiliary=tk.Toplevel(app)
+        auxiliary.attributes('-alpha',.75)
+        pump(.1)
+        opacity=auxiliary.attributes('-alpha')
+        during=[]
+        def try_switch():
+            preferences();pet.show();read_scene()
+            during.append((pet.active,app.attributes('-alpha'),auxiliary.attributes('-alpha')))
         action_ui.dispatch(globals(),('look','Read the heading'),preserve_draft=True)
+        app.after(60,try_switch)
         pump(.55);idle()
+        assert during==[(False,0,0)] and auxiliary.attributes('-alpha')==opacity
+        auxiliary.destroy()
     assert field.get()=='private draft'
     assert engine.reply.call_args.args[0]['text']=='Read the heading' and engine.reply.call_args.args[1]
     stop();field.delete(0,'end');pet.show()
+    pump(.15)
+    with patch.object(action_ui.messagebox,'askyesno',return_value=True):
+        count=engine.reply.call_count
+        opened=[]
+        action_ui.dispatch(globals(),('look','Inspect the screen'))
+        app.after(40,pet.settings)
+        app.after(80,lambda:opened.append(tk.Toplevel(app)))
+        pump(.6);idle()
+        assert pet.active and opened and engine.reply.call_count==count
+        assert 'Nothing sent' in status['text']
+        opened[0].destroy()
     pet.menu.invoke('Save screenshot');pump(.6);idle()
     assert len(list(base.rglob('*.png')))==2
     def request(data,**kw):return dict(command=dict(action='save',argument=''))

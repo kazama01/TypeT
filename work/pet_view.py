@@ -171,20 +171,23 @@ class Pet:
                 self.g['end_live']('Stopped vision to keep the chat out of view.')
                 return
     def show(self):
+        if self.g['capturing']():return
         if self.g['shot'] is not None:
             self.g['status'].config(text='Send or remove the preview before switching to pet mode.');return
         self.active=True;self.root.withdraw();self.area()
         self.pet.deiconify();self.pet.lift();self.opened=True;self.last=None
         self.refresh();self.show_chat()
     def settings(self):
+        if self.g['capturing']():return
         self.active=False;self.chat.withdraw();self.pet.withdraw()
         self.root.deiconify();self.root.lift();self.root.focus_force()
         if self.g['live'] and not self.g['affinity'](17):self.g['end_live']()
     def show_chat(self):
-        if not self.active:return
+        if not self.active or self.g['capturing']():return
         self.position();self.chat.deiconify();self.chat.lift()
         self.chat.update_idletasks();self.protect()
     def focus(self,event=None):
+        if self.g['capturing']():return 'break'
         self.opened=True;self.show_chat();self.entry.focus_force();self.entry.icursor('end')
         return 'break'
     def hide_chat(self):
@@ -208,6 +211,7 @@ class Pet:
         else:self.focus()
         self.dragging=False
     def popup(self,e):
+        if self.g['capturing']():return
         self.menu.tk_popup(e.x_root,e.y_root)
     def enter(self,e):
         self.motion.greet()
