@@ -1,13 +1,13 @@
 """Short-lived Windows workers. Commands and results travel over private pipes."""
 import json,os,subprocess,sys,threading,time
 from pathlib import Path
-from subprocess import Popen
+if __name__!='__main__':  # The -I -S child needs no process launcher.
+    from guarded import spawn,resume,kernel
 
 class Cancelled(RuntimeError):pass
 
 def run(operation,args,deadline,allowed=None,begin=None):
     from child_env import child_env
-    from local_vision import guard_helper,kernel
     # Use the real interpreter, not the venv redirector, so killing the PID
     # interrupts even a stuck native call. Load only the app's dependencies.
     command=[sys._base_executable,'-I','-S',str(Path(__file__).resolve()),
@@ -18,7 +18,7 @@ def run(operation,args,deadline,allowed=None,begin=None):
         if allowed is not None and not allowed():raise Cancelled()
         if time.monotonic()>=deadline:raise TimeoutError()
     check()
-    proc=Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+    proc=spawn(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                creationflags=subprocess.CREATE_NO_WINDOW|4,env=env)
     job=None
     done=threading.Event()
@@ -29,15 +29,24 @@ def run(operation,args,deadline,allowed=None,begin=None):
             if proc.poll() is None:proc.kill()
     watcher=threading.Thread(target=monitor,daemon=True)
     try:
-        job=guard_helper(proc)
+        job=resume(proc)
         watcher.start()
         check()
         proc.stdin.write(request);proc.stdin.flush()
         line=proc.stdout.readline()
         if line in (b'BEGIN\n',b'BEGIN\r\n'):
             check()
-            if begin is None or not begin():raise Cancelled()
-            proc.stdin.write(b'OK\n');proc.stdin.flush()
+            def handoff():
+                # BEGIN acknowledges the request has been fully drained.
+                # The only remaining write is this three-byte signal.
+                check()
+                proc.stdin.write(b'OK\n');proc.stdin.flush()
+            if begin is None:raise Cancelled()
+            if operation=='click':
+                if not begin(handoff):raise Cancelled()
+            else:
+                if not begin():raise Cancelled()
+                handoff()
             line=proc.stdout.readline()
         output=proc.stdout.read()
         code=proc.wait()

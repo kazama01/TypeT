@@ -5,6 +5,7 @@ from ctypes import wintypes as wt
 import base64,http.client,io,json,re,secrets,socket,subprocess,tempfile,threading,time
 import psutil
 import isolated
+from guarded import kernel,ExtendedLimits,spawn as spawn_guarded,resume as guard_server
 from pathlib import Path
 from PIL import Image
 from typing import NamedTuple
@@ -76,7 +77,7 @@ def probe_devices(stop,options,timeout=15):
     # Wait for the probe PID, not pipe EOF from any descendants it spawns.
     with tempfile.TemporaryFile() as output:
         options=dict(options,creationflags=options.get('creationflags',0)|0x4)
-        proc=spawn_probe([str(EXE),'--list-devices'],stdout=output,**options)
+        proc=spawn_guarded([str(EXE),'--list-devices'],stdout=output,**options)
         deadline=time.monotonic()+timeout
         job=None
         try:
@@ -102,23 +103,6 @@ def probe_devices(stop,options,timeout=15):
 
 class OwnershipPending(RuntimeError):
     """The server-side socket is not visible in the Windows TCP table yet."""
-
-class JobLimits(ct.Structure):
-    _fields_=[('process_time',ct.c_longlong),('job_time',ct.c_longlong),('flags',wt.DWORD),
-              ('min_working_set',ct.c_size_t),('max_working_set',ct.c_size_t),('processes',wt.DWORD),
-              ('affinity',ct.c_size_t),('priority',wt.DWORD),('scheduling',wt.DWORD)]
-
-class ExtendedLimits(ct.Structure):
-    _fields_=[('basic',JobLimits),('io',ct.c_ulonglong*6),('memory',ct.c_size_t*4)]
-
-kernel=ct.WinDLL('kernel32',use_last_error=True)
-kernel.CreateJobObjectW.argtypes=[ct.c_void_p,wt.LPCWSTR]
-kernel.CreateJobObjectW.restype=wt.HANDLE
-kernel.SetInformationJobObject.argtypes=[wt.HANDLE,ct.c_int,ct.c_void_p,wt.DWORD]
-kernel.AssignProcessToJobObject.argtypes=[wt.HANDLE,wt.HANDLE]
-kernel.CloseHandle.argtypes=[wt.HANDLE]
-kernel.TerminateJobObject.argtypes=[wt.HANDLE,wt.UINT]
-kernel.QueryInformationJobObject.argtypes=[wt.HANDLE,ct.c_int,ct.c_void_p,wt.DWORD,ct.c_void_p]
 
 class JobAccounting(ct.Structure):
     _fields_=[('times',ct.c_longlong*4),('faults',wt.DWORD),('total',wt.DWORD),
@@ -171,110 +155,6 @@ def stop_probe_job(job,proc):
             if time.monotonic()>=until:raise TimeoutError('GPU discovery cleanup timed out')
             time.sleep(.02)
     finally:kernel.CloseHandle(job)
-
-def _kill_job():
-    job=kernel.CreateJobObjectW(None,None)
-    if not job:raise ct.WinError(ct.get_last_error())
-    try:
-        limits=ExtendedLimits()
-        limits.basic.flags=0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if not kernel.SetInformationJobObject(job,9,ct.byref(limits),ct.sizeof(limits)):
-            raise ct.WinError(ct.get_last_error())
-        return job
-    except BaseException:
-        kernel.CloseHandle(job)
-        raise
-
-class _StartupInfoEx(ct.Structure):
-    _fields_=[('cb',wt.DWORD),('reserved',wt.LPWSTR),('desktop',wt.LPWSTR),('title',wt.LPWSTR),
-              ('geometry',wt.DWORD*7),('flags',wt.DWORD),('show',wt.WORD),('size',wt.WORD),
-              ('reserved2',ct.c_void_p),('stdin',wt.HANDLE),('stdout',wt.HANDLE),('stderr',wt.HANDLE),
-              ('attributes',ct.c_void_p)]
-
-class _Probe(ct.Structure):
-    _fields_=[('process',wt.HANDLE),('thread',wt.HANDLE),('pid',wt.DWORD),('tid',wt.DWORD)]
-    def poll(self):
-        import _winapi
-        if _winapi.WaitForSingleObject(self.handle,0)==0:return _winapi.GetExitCodeProcess(self.handle)
-    def wait(self,timeout):
-        import _winapi
-        if _winapi.WaitForSingleObject(self.handle,round(1000*timeout)):
-            raise subprocess.TimeoutExpired('GPU probe',timeout)
-        return _winapi.GetExitCodeProcess(self.handle)
-    def kill(self):
-        import _winapi
-        try:_winapi.TerminateProcess(self.handle,1)
-        except PermissionError:
-            if self.poll() is None:raise
-
-kernel.InitializeProcThreadAttributeList.argtypes=[ct.c_void_p,wt.DWORD,wt.DWORD,ct.POINTER(ct.c_size_t)]
-kernel.UpdateProcThreadAttribute.argtypes=[ct.c_void_p,wt.DWORD,ct.c_size_t,ct.c_void_p,ct.c_size_t,ct.c_void_p,ct.c_void_p]
-kernel.DeleteProcThreadAttributeList.argtypes=[ct.c_void_p]
-kernel.DeleteProcThreadAttributeList.restype=None
-kernel.CreateProcessW.argtypes=[wt.LPCWSTR,wt.LPWSTR,ct.c_void_p,ct.c_void_p,wt.BOOL,wt.DWORD,
-                               ct.c_void_p,wt.LPCWSTR,ct.POINTER(_StartupInfoEx),ct.POINTER(_Probe)]
-
-def spawn_probe(command,*,stdout,env,creationflags,cwd=None,stdin=subprocess.DEVNULL):
-    # Python 3.12 Popen exposes HANDLE_LIST but not JOB_LIST. Windows must
-    # own the suspended process in the kill-on-close job from its first instant.
-    import _winapi,msvcrt,os
-    from contextlib import ExitStack
-    if stdin!=subprocess.DEVNULL:raise ValueError('Unexpected probe input')
-    info=_StartupInfoEx()
-    info.cb=ct.sizeof(info)
-    info.flags=subprocess.STARTF_USESTDHANDLES
-    size=ct.c_size_t()
-    kernel.InitializeProcThreadAttributeList(None,2,0,ct.byref(size))
-    attributes=ct.create_string_buffer(size.value)
-    proc=_Probe()
-    with ExitStack() as resources:
-        if not kernel.InitializeProcThreadAttributeList(attributes,2,0,ct.byref(size)):
-            raise ct.WinError(ct.get_last_error())
-        resources.callback(kernel.DeleteProcThreadAttributeList,attributes)
-        info.attributes=ct.addressof(attributes)
-        null=resources.enter_context(open(os.devnull,'rb'))
-        def duplicate(stream):
-            owner=_winapi.GetCurrentProcess()
-            h=_winapi.DuplicateHandle(owner,msvcrt.get_osfhandle(stream.fileno()),owner,0,True,_winapi.DUPLICATE_SAME_ACCESS)
-            resources.callback(_winapi.CloseHandle,h)
-            return h
-        info.stdin=duplicate(null)
-        info.stdout=info.stderr=duplicate(stdout)
-        handles=(wt.HANDLE*2)(info.stdin,info.stdout)
-        proc.job=_kill_job()
-        try:
-            jobs=(wt.HANDLE*1)(proc.job)
-            for key,values in ((0x20002,handles),(0x2000D,jobs)):
-                if not kernel.UpdateProcThreadAttribute(attributes,0,key,values,ct.sizeof(values),None,None):
-                    raise ct.WinError(ct.get_last_error())
-            block=ct.create_unicode_buffer(''.join(f'{k}={env[k]}\0' for k in sorted(env,key=str.upper)))
-            args=ct.create_unicode_buffer(subprocess.list2cmdline(command))
-            flags=creationflags|0x80000|0x400|4  # extended startup, Unicode environment, suspended
-            if not kernel.CreateProcessW(command[0],args,None,None,True,flags,block,cwd,ct.byref(info),ct.byref(proc)):
-                raise ct.WinError(ct.get_last_error())
-            proc.handle=subprocess.Handle(proc.process)
-            _winapi.CloseHandle(proc.thread)
-            return proc
-        except BaseException:
-            kernel.CloseHandle(proc.job)
-            raise
-
-def guard_server(proc,stop=None):
-    assigned=isinstance(proc,_Probe)
-    job=proc.job if assigned else _kill_job()
-    try:
-        if not assigned and not kernel.AssignProcessToJobObject(job,int(proc._handle)):
-            raise ct.WinError(ct.get_last_error())
-        process=psutil.Process(proc.pid)
-        # Stop can arrive while Popen creates the suspended process. Leave
-        # it suspended for the caller's normal job teardown in that case.
-        if stop is None or not stop.is_set():process.resume()
-        return job
-    except BaseException:
-        kernel.CloseHandle(job)
-        raise
-
-guard_helper=guard_server
 
 def socket_owners(peer,local,deadline,stop):
     return set(isolated.run('owners',[peer,local],deadline,lambda:not stop.is_set()))
@@ -373,7 +253,7 @@ class Viewer:
         # Only the server receives the per-session credential. Keep it out
         # of process arguments, the parent environment and GPU probes.
         options['env']=dict(options['env'],LLAMA_API_KEY=self.key)
-        self.proc=subprocess.Popen([str(EXE),'-m',MODEL.name,'--mmproj',PROJ.name,'--device',device,
+        self.proc=spawn_guarded([str(EXE),'-m',MODEL.name,'--mmproj',PROJ.name,'--device',device,
             '--mmproj-device',device,'-ngl','all','--parallel','1','-c','1664',*tuning,'-t','4','-tb','6',
             '--host','127.0.0.1','--port',str(port),'--no-webui','--no-warmup',
             '--cache-ram','0','--image-max-tokens','160' if self.intel else '1280'],stdout=log,stderr=log,**options)

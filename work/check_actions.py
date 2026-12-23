@@ -118,10 +118,16 @@ actions.window_info=Mock(return_value=(1,2,3,'Test window',((1,2),50000,'button'
 actions.click=Mock(return_value=True)
 def mock_provider(operation,args,deadline,allowed,begin):
     if operation=='inspect':return actions.window_info(*args)
-    return actions.click(*args,begin)
+    def handoff():
+        assert threading.current_thread()==threading.main_thread() and allowed()
+        signals.append(True)
+    return actions.click(*args,lambda:begin(handoff))
+signals=[]
 action_ui._uia_call=mock_provider
+real_insert=actions.insert
 actions.insert=Mock(return_value=True)
-actions.notepad_target=Mock(return_value=(1,2))
+actions.focus_snapshot=Mock(return_value=(1,2,44))
+actions.notepad_target=Mock(return_value=(1,2,44))
 root=app
 root.clipboard_clear=Mock()
 root.clipboard_append=Mock()
@@ -268,6 +274,7 @@ try:
             perform(*args)
             _,watchdog,*timer_args=fake_root.after.call_args.args
             grant,arg=result_queue.get(timeout=2)
+            signals.clear()
             if timer_first=='revoke':
                 initial=prefs
                 save_preferences(replace(initial,permissions={**initial.permissions,'click':'Blocked'}))
@@ -277,8 +284,10 @@ try:
             if timer_first=='revoke':
                 completed(arg)
                 sent_once.assert_not_called()
+                assert not signals
                 assert 'cancelled' in reports.call_args.args[0]
                 continue
+            assert signals==[True]
             clock.monotonic.return_value=2
             if timer_first:watchdog(*timer_args)
             completed(arg)
@@ -331,7 +340,7 @@ try:
             assert ('cancelled' if revoke else 'Launch requested') in status['text']
         prefs=original
     processes=[]
-    popen=actions.subprocess.Popen
+    popen=actions.spawn_guarded
     def slow_discovery(command,**kwargs):
         script="""import subprocess,sys,time
 subprocess.Popen([sys.executable,'-I','-S','-c','import time;time.sleep(30)'],stdout=sys.stdout)
@@ -340,7 +349,7 @@ time.sleep(30)"""
         processes.append(proc)
         return proc
     launches=actions.launch.call_count
-    with patch.object(actions,'discover_app',real_discover),patch.object(actions.subprocess,'Popen',slow_discovery):
+    with patch.object(actions,'discover_app',real_discover),patch.object(actions,'spawn_guarded',slow_discovery):
         run('Open Skydive')
         deadline=time.monotonic()+3
         while time.monotonic()<deadline:
@@ -421,7 +430,7 @@ time.sleep(30)"""
     assert actions.search('日本')==([sample],False)
     for revoke in (False,True):
         gate.clear();started.clear()
-        with patch.object(actions,'folder',slow_folder),patch.object(actions,'SEARCH_SECONDS',.35),patch.object(actions.isolated,'Popen') as child:
+        with patch.object(actions,'folder',slow_folder),patch.object(actions,'SEARCH_SECONDS',.35),patch.object(actions.isolated,'spawn') as child:
             run('Find files named Notes')
             assert started.is_set()
             if revoke:change_mode('find','Blocked')
@@ -432,10 +441,10 @@ time.sleep(30)"""
             assert not app.grab_current()
         prefs=original
     # Simulate enumeration stuck in a system call, even past the soft deadline.
-    spawn=actions.isolated.Popen
+    spawn=actions.isolated.spawn
     def stuck_child(argv,**kwargs):
         return spawn([argv[0],'-I','-S','-c','import time; time.sleep(30)'],**kwargs)
-    with patch.object(actions,'SEARCH_SECONDS',.25),patch.object(actions.isolated,'Popen',stuck_child):
+    with patch.object(actions,'SEARCH_SECONDS',.25),patch.object(actions.isolated,'spawn',stuck_child):
         start=time.monotonic()
         try:actions.search('Notes')
         except TimeoutError:pass
@@ -484,10 +493,9 @@ time.sleep(30)"""
     completed=[]
     def find_editor():
         workers.append(threading.get_ident())
-        return (1,2)
-    def slow_insert(target,text,allowed):
-        assert allowed()
-        assert target==(1,2) and text=='hello'
+        return (1,2,44)
+    def slow_insert(hwnd,*args):
+        assert hwnd==2
         workers.append(threading.get_ident())
         time.sleep(1)
         return True
@@ -495,12 +503,28 @@ time.sleep(30)"""
         if kwargs.get('text')=='Text sent to Notepad':completed.append(threading.get_ident())
         return configure(*args,**kwargs)
     configure=status.config
-    with patch.object(actions,'notepad_target',find_editor),patch.object(actions,'insert',slow_insert), \
+    with patch.object(actions,'notepad_target',find_editor),patch.object(actions,'insert',real_insert), \
+         patch.object(actions.user,'SendMessageTimeoutW',slow_insert), \
          patch.object(status,'config',trace_status):
         run('Type in Notepad hello')
         heartbeat();idle()
         assert beats.count(2)>=3 and len(workers)==2 and threading.get_ident() not in workers
         assert completed==[threading.get_ident()] and not field.get()
+    # The active tab changes after Tk snapshots A but before the worker
+    # verifies the current Notepad editor. Neither A nor B may receive text.
+    snapshots=[]
+    def snapshot():
+        snapshots.append(threading.get_ident())
+        return (1,2,44)
+    def new_tab():
+        assert snapshots==[threading.main_thread().ident]
+        assert threading.current_thread()!=threading.main_thread()
+        return (1,3,44)
+    with patch.object(actions,'focus_snapshot',snapshot),patch.object(actions,'notepad_target',new_tab), \
+         patch.object(actions,'insert',real_insert),patch.object(actions.user,'SendMessageTimeoutW') as edit:
+        run('Type in Notepad hello');idle()
+        edit.assert_not_called()
+        assert 'Cancelled' in status['text'] and field.get()=='Type in Notepad hello'
     with patch.object(actions,'insert',return_value=None) as uncertain:
         run('Type in Notepad hello');idle()
         assert 'Check Notepad before retrying' in status['text']

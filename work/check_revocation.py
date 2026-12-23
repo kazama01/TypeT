@@ -283,13 +283,13 @@ def test_voice_deadline():
                 # shutdown. Only the first lookup is replaced by a stalled job.
                 children=[]
                 started=threading.Event()
-                spawn=isolated.Popen
+                spawn=isolated.spawn
                 def stalled(argv,**options):
                     children.append(spawn([sys._base_executable,'-I','-S','-c',
                                            'import time;time.sleep(30)'],**options))
                     started.set()
                     return children[-1]
-                with patch.object(isolated,'Popen',stalled):
+                with patch.object(isolated,'spawn',stalled):
                     field.delete(0,'end')
                     record();record()
                     assert started.wait(2)

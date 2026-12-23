@@ -4,19 +4,19 @@ from unittest.mock import Mock,patch
 from pathlib import Path
 import actions,isolated,local_vision
 
-spawn=isolated.Popen
+spawn=isolated.spawn
 processes=[]
 def fixture(code):
     def start(argv,**options):
         proc=spawn([sys._base_executable,'-I','-S','-c',code],**options)
         processes.append(proc)
         return proc
-    return patch.object(isolated,'Popen',start)
+    return patch.object(isolated,'spawn',start)
 
 blocked='import time; time.sleep(30)'
 request="import sys; sys.stdin.buffer.readline(); print('BEGIN',flush=True); assert sys.stdin.buffer.readline()==b'OK\\n'; "
 for op,script in [('inspect',blocked),('capture',request+blocked),('click',request+blocked)]:
-    begin=Mock(return_value=True)
+    begin=Mock(side_effect=lambda handoff=None:handoff() is None if handoff else True)
     with fixture(script):
         try:isolated.run(op,[],time.monotonic()+.65,begin=begin)
         except TimeoutError:pass
@@ -27,10 +27,23 @@ for op,script in [('inspect',blocked),('capture',request+blocked),('click',reque
         with fixture(request+"print('[1,1]',flush=True);sys.stdout.buffer.write(b'abc')"):
             assert isolated.run(op,[],time.monotonic()+2,begin=lambda:True).tobytes()==b'abc'
     else:
-        approved=Mock(return_value=True)
+        approved=Mock(side_effect=lambda handoff:handoff() is None)
         with fixture(request+"print('true')"):
             assert isolated.run('click',[],time.monotonic()+2,begin=approved) is True
         approved.assert_called_once()
+
+# A pending click can be revoked before the actual pipe write.
+consent=threading.Event()
+consent.set()
+def revoked(handoff):
+    consent.clear()
+    handoff()
+    raise AssertionError('A revoked grant reached the worker')
+with fixture(request+"print('true')"):
+    try:isolated.run('click',[],time.monotonic()+2,consent.is_set,revoked)
+    except isolated.Cancelled:pass
+    else:raise AssertionError('Revoked click was accepted')
+assert processes[-1].poll() is not None
 
 # The actual capture helper must ask before accessing any pixels.
 deny=Mock(return_value=False)

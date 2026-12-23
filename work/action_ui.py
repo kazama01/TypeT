@@ -128,19 +128,21 @@ def _dispatch_click(g,ask,finish):
         lock=threading.Lock()
         deadline=time.monotonic()+CLICK_SECONDS
         pending=True
-        invoking=False
+        committed=False
         completed=None
-        def begin():
-            # Settings and chat generations change on Tk. Issue the one-shot
-            # grant there too, without yielding between validation and commit.
+        def begin(handoff):
+            # A queued grant remains revocable until Tk actually signals the
+            # waiting helper. Never return permission for a later worker write.
             decided=threading.Event()
             granted=False
             def grant(_):
-                nonlocal invoking,granted
+                nonlocal committed,granted
                 try:
                     with lock:
-                        if pending and completed is None and not invoking and time.monotonic()<deadline and valid(confirmed):
-                            invoking=granted=True
+                        if pending and completed is None and not committed and time.monotonic()<deadline and valid(confirmed):
+                            handoff()
+                            committed=granted=True
+                except (OSError,ValueError,isolated.Cancelled,TimeoutError):pass
                 finally:decided.set()
             g['events'].put((grant,None))
             return decided.wait(max(0,deadline-time.monotonic())) and granted
@@ -154,14 +156,14 @@ def _dispatch_click(g,ask,finish):
             # Tk can drain either callback first after a slow frame. Honor an
             # on-time click confirmation but never act on a stale inspection.
             if outcome is None or outcome[0]>=deadline or (operation=='inspect' and time.monotonic()>=deadline):
-                if invoking:complete(None)
+                if committed:complete(None)
                 else:update('Control timed out · Click cancelled')
             else:done(outcome[1])
         def task():
             nonlocal completed
             try:
-                try:result=_uia_call(operation,args,deadline,lambda:invoking or valid(confirmed or operation=='inspect'),begin)
-                except Exception:result=None if invoking else False
+                try:result=_uia_call(operation,args,deadline,lambda:committed or valid(confirmed or operation=='inspect'),begin)
+                except Exception:result=None if committed else False
                 with lock:completed=(time.monotonic(),result)
             finally:_uia_slot.release()
             g['events'].put((settle,None))
@@ -384,8 +386,6 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
     elif kind=='click':
         _dispatch_click(g,ask,finish)
     elif kind=='type':
-        def insert_text():
-            return actions.insert(actions.notepad_target(),arg,allowed)
         def inserted(sent):
             if sent is None:update('Edit outcome unknown · Check Notepad before retrying.')
             elif sent:finish('Text sent to Notepad')
@@ -401,6 +401,8 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
                 g['typing_timer']=root.after(1000,countdown,n-1)
                 return
             g['typing_timer']=None
+            target=actions.focus_snapshot()
+            if not target:inserted(False);return
             update('Inserting in Notepad…',True)
-            g['worker'](insert_text,inserted,'Could not insert text in Notepad.')
+            g['worker'](lambda:actions.insert(target,arg,allowed),inserted,'Could not insert text in Notepad.')
         countdown(4)

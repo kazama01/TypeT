@@ -40,8 +40,7 @@ try:
     # Stop while Windows has created a suspended child, before launch returns
     # to the vision worker. Neither discovery nor inference should resume.
     vision_mode.set('RTX 5060')
-    popen=local_vision.subprocess.Popen
-    spawn_probe=local_vision.spawn_probe
+    spawn_guarded=local_vision.spawn_guarded
     real_probe=local_vision.probe_devices
     for discovery in (True,False):
         created=threading.Event()
@@ -49,15 +48,14 @@ try:
         children=[]
         def paused(command,**kwargs):
             assert ('--list-devices' in command)==discovery and kwargs['creationflags']&4
-            launch=spawn_probe if discovery else popen
-            proc=launch([sys._base_executable,'-I','-S','-c','pass'],**kwargs)
+            proc=spawn_guarded([sys._base_executable,'-I','-S','-c','pass'],**kwargs)
             children.append(proc)
             created.set()
             release.wait(4)
             return proc
         probe=real_probe if discovery else Mock(return_value='Vulkan0: NVIDIA GeForce RTX 5060')
         with patch.object(Path,'is_file',return_value=True),patch.object(local_vision,'probe_devices',probe), \
-             patch.object(local_vision,'spawn_probe',paused),patch.object(local_vision.subprocess,'Popen',paused), \
+             patch.object(local_vision,'spawn_guarded',paused), \
              patch.object(local_vision.psutil.Process,'resume') as resume:
             toggle_live()
             try:
@@ -95,7 +93,7 @@ try:
     with patch.object(Path,'is_file',return_value=True),patch.object(Viewer,'call',request), \
          patch.object(local_vision,'guard_server',return_value=None), \
          patch.object(local_vision,'probe_devices',return_value='Vulkan0: NVIDIA GeForce RTX 5060'), \
-         patch.object(local_vision.subprocess,'Popen',side_effect=spawn):
+         patch.object(local_vision,'spawn_guarded',side_effect=spawn):
         toggle_live()
         for _ in range(30):
             if started.is_set():break

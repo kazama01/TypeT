@@ -6,6 +6,7 @@ import datetime,io,json,os,re,subprocess,sys,tempfile,threading,time,winreg
 from pathlib import Path
 from child_env import child_env
 import isolated
+from guarded import spawn as spawn_guarded
 
 LEVELS=('Automatic','Ask first','Blocked')
 ACTIONS={
@@ -277,17 +278,17 @@ def trusted_app(name,app):
     return app.get('AppID') in APP_IDS[name]
 
 def _start_apps(command,allowed,env):
-    from local_vision import guard_helper,stop_probe_job
+    from local_vision import guard_server,stop_probe_job
     if not allowed():return None
     deadline=time.monotonic()+12
     # Suspend until the whole process tree is in a kill-on-close job. A
     # descendant can inherit stdout, so never depend on pipe EOF to finish.
     with tempfile.TemporaryFile() as output:
-        proc=subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=output,
+        proc=spawn_guarded(command,stdin=subprocess.DEVNULL,stdout=output,
                               stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW|4,env=env)
         job=None
         try:
-            job=guard_helper(proc)
+            job=guard_server(proc)
             while allowed():
                 remaining=deadline-time.monotonic()
                 if remaining<=0:raise TimeoutError()
@@ -429,23 +430,30 @@ def is_notepad(pid):
                 family.value=='Microsoft.WindowsNotepad_8wekyb3d8bbwe')
     finally:kernel.CloseHandle(process)
 
-def notepad_target():
-    # Only an already focused Notepad editor. No terminal or general keystrokes.
+def focus_snapshot():
+    # Capture only native window identities on Tk. Process verification and
+    # cross-process messaging stay on the worker.
     class Info(ct.Structure):
         _fields_=[('size',w.DWORD),('flags',w.DWORD)]+[(k,w.HWND) for k in ('active','focus','cap','menu','move','caret')]+[('rect',w.RECT)]
     info=Info();info.size=ct.sizeof(info)
     if not user.GetGUIThreadInfo(0,ct.byref(info)):return None
+    if not info.active or not info.focus or user.GetForegroundWindow()!=info.active:return None
+    owner,editor=w.DWORD(),w.DWORD()
+    if not user.GetWindowThreadProcessId(info.active,ct.byref(owner)):return None
+    if not user.GetWindowThreadProcessId(info.focus,ct.byref(editor)):return None
+    if owner.value!=editor.value or not user.IsChild(info.active,info.focus):return None
+    return info.active,info.focus,owner.value
+
+def notepad_target():
+    target=focus_snapshot()
+    if not target:return None
+    active,focus,pid=target
     def cls(hwnd):
         name=ct.create_unicode_buffer(128)
         user.GetClassNameW(hwnd,name,128)
         return name.value.lower()
-    if cls(info.active)=='notepad' and cls(info.focus) in ('edit','richeditd2dpt','richedit50w'):
-        owner,editor=w.DWORD(),w.DWORD()
-        if not user.GetWindowThreadProcessId(info.active,ct.byref(owner)):return None
-        if not user.GetWindowThreadProcessId(info.focus,ct.byref(editor)):return None
-        if owner.value!=editor.value or not user.IsChild(info.active,info.focus):return None
-        if is_notepad(owner.value) and user.GetForegroundWindow()==info.active:
-            return info.active,info.focus,owner.value
+    if cls(active)=='notepad' and cls(focus) in ('edit','richeditd2dpt','richedit50w') and is_notepad(pid):
+        return target
     return None
 
 def insert(target,text,allowed=None):
@@ -453,6 +461,6 @@ def insert(target,text,allowed=None):
     value=ct.create_unicode_buffer(text)
     result=ct.c_size_t()
     # A timed-out editor can still apply EM_REPLACESEL. Never retry.
-    if allowed is not None and not allowed():return False
+    if (allowed is not None and not allowed()) or focus_snapshot()!=target:return False
     if user.SendMessageTimeoutW(target[1],0xC2,1,ct.addressof(value),2,1000,ct.byref(result)):return True
     return None

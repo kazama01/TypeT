@@ -70,7 +70,7 @@ with patch.dict(os.environ,OPENAI_API_KEY='dummy',OPENAI_PROJECT='dummy',CODEX_A
                 return proc
             launch.side_effect=spawn
             with patch.object(Path,'is_file',return_value=True),patch.object(local_vision,'guard_server',return_value=None), \
-                 patch.object(local_vision,'spawn_probe',launch):
+                 patch.object(local_vision,'spawn_guarded',launch):
                 viewer.start()
             assert launch.call_args.kwargs['creationflags']&4
             for call in launch.call_args_list:check_env(call)
@@ -95,7 +95,7 @@ def wait(timeout=None):
     stop.wait(timeout)
     raise subprocess.TimeoutExpired('probe',timeout)
 proc.wait.side_effect=wait
-with patch.object(Path,'is_file',return_value=True),patch.object(local_vision,'spawn_probe',return_value=proc) as launch, \
+with patch.object(Path,'is_file',return_value=True),patch.object(local_vision,'spawn_guarded',return_value=proc) as launch, \
      patch.object(local_vision,'guard_server',return_value=None):
     viewer=local_vision.Viewer(stop,intel=True)
     thread=threading.Thread(target=viewer.start)
