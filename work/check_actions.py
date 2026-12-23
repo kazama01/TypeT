@@ -250,6 +250,22 @@ try:
         actions.native_window.assert_called_once_with(snapshots[0][0])
         assert 'cancelled' in status['text']
     actions.click.assert_not_called()
+    # Simulate Tk refusing the inspection timeout, the handoff delay, or
+    # the invocation timeout. Each failure must leave the next click usable.
+    schedule=app.after
+    for fail_at in (1,2,3):
+        scheduled=[]
+        def fail_timer(ms,callback=None,*args):
+            if getattr(callback,'__name__','') in ('settle','perform'):
+                scheduled.append(callback.__name__)
+                if len(scheduled)==fail_at:raise tk.TclError('timer unavailable')
+            return schedule(ms,callback,*args)
+        with patch.object(app,'after',fail_timer):
+            run('Click that button');idle()
+        assert scheduled==['settle','perform','settle'][:fail_at]
+        assert 'Click cancelled' in status['text'] and not action_ui._uia_slot.locked()
+        assert not busy and all(str(w['state'])=='normal' for w in (field,send,mic,clear))
+        actions.click.assert_not_called()
     with patch.object(actions,'window_info',return_value=original_target):
         run('Click that button');idle();assert actions.click.called
     workers=[]

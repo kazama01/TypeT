@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from memory import Memory
+from memory import Memory,MissingChat,IncompatibleHistory
 
 def check_selection(path):
     first=Memory(path)
@@ -86,7 +86,12 @@ def check_snapshot(path):
         context=reader.context('quartz')
     assert [r['user'] for r in context['history']]==[f'current {i}' for i in range(6)]
     assert [r['user'] for r in context['recalled']]==['older quartz']
-    assert reader.context('quartz',old)==dict(history=[],recalled=[])
+    for include in (True,False):
+        try:reader.context('quartz',old,include_history=include)
+        except MissingChat:pass
+        else:raise AssertionError('Deleted chat accepted as empty')
+    assert reader.chat==old and not writer.turns(writer.chat)
+    assert writer.context('quartz',writer.chat,include_history=False)=={}
     assert reader.context('quartz')==dict(history=[],recalled=[])
     assert Memory(path).chat==writer.chat
 
@@ -174,6 +179,16 @@ with TemporaryDirectory() as tmp:
     check(Path(tmp)/'current.db',sqlite3.sqlite_version_info)
     check(Path(tmp)/'fallback.db',(3,41,0))
     if sqlite3.sqlite_version_info>=(3,42,0):
+        upgraded=Path(tmp)/'current.db'
+        with sqlite3.connect(upgraded) as db:
+            assert db.execute("SELECT v FROM terms_config WHERE k='version'").fetchone()[0]==5
+        db.close()
+        before=upgraded.read_bytes()
+        with patch.object(sqlite3,'sqlite_version_info',(3,41,2)):
+            try:Memory(upgraded)
+            except IncompatibleHistory as error:assert '3.42' in str(error)
+            else:raise AssertionError('Older SQLite accepted a format 5 index')
+        assert upgraded.read_bytes()==before
         path=Path(tmp)/'legacy.db'
         with patch.object(sqlite3,'sqlite_version_info',(3,41,0)):
             legacy=Memory(path)

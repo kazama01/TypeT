@@ -3,6 +3,9 @@ from pathlib import Path
 import sqlite3, os, re, threading, uuid
 from contextlib import contextmanager
 
+class IncompatibleHistory(sqlite3.DatabaseError):pass
+class MissingChat(sqlite3.IntegrityError):pass
+
 class Memory:
     def __init__(self, path=None):
         # Keep database commits and publication of this window's selection
@@ -28,6 +31,11 @@ class Memory:
             """)
             db.execute('BEGIN IMMEDIATE')
             self.secure_fts=sqlite3.sqlite_version_info>=(3,42,0)
+            # A secure deletion can upgrade FTS5 from format 4 to 5. Read
+            # the configuration directly before an older engine touches it.
+            if not self.secure_fts and db.execute(
+                    "SELECT 1 FROM terms_config WHERE k='version' AND v>=5").fetchone():
+                raise IncompatibleHistory('Saved history requires SQLite 3.42 or newer.')
             if self.secure_fts and not db.execute(
                     "SELECT 1 FROM terms_config WHERE k='secure-delete' AND v=1").fetchone():
                 db.execute("INSERT INTO terms(terms,rank) VALUES('secure-delete',1)")
@@ -117,12 +125,15 @@ class Memory:
         return db.execute("""SELECT id,datetime(stamp,'localtime') AS stamp,user,ja,en
             FROM turns WHERE chat=? ORDER BY id DESC LIMIT ?""",(ident,limit)).fetchall()[::-1]
 
-    def context(self,question,ident=None):
+    def context(self,question,ident=None,*,include_history=True):
         if ident is None:ident=self.ensure_chat()
         older=[]
         with self.connection() as db:
             # Read history and search results from the same snapshot.
             db.execute('BEGIN')
+            if not db.execute('SELECT 1 FROM chats WHERE id=?',(ident,)).fetchone():
+                raise MissingChat('Chat was deleted')
+            if not include_history:return {}
             recent=self._turns(db,ident,6)
             if len(recent)==6:
                 skip=set('the this that those about from with what when where how can could should would did does are was have you your our for and tell remember again please why who which said'.split())

@@ -17,7 +17,7 @@ astra_notes=''
 chat_epoch=0
 permission_generation=dict.fromkeys(actions.ACTIONS,0)
 cloud_generation=0
-from memory import Memory
+from memory import Memory,IncompatibleHistory,MissingChat
 from local_vision import Viewer,capture_size,fingerprint,changed
 from tkinter import messagebox
 from pathlib import Path
@@ -27,7 +27,11 @@ os.chdir(Path(__file__).parent)
 ctypes.windll.user32.SetProcessDPIAware()
 app=tk.Tk()
 app.title('Type T  •  Luna')
+storage_warning='Storage unavailable. This session is in memory only.'
 try:memory=Memory()
+except IncompatibleHistory as error:
+    memory=None
+    storage_warning=f'{error} This session is in memory only.'
 except (OSError,sqlite3.Error):memory=None
 app.iconbitmap('type.ico')
 bg='#fcfaf7'; ink='#382b2c'; clay='#974731'; soft='#efe6df'
@@ -588,7 +592,7 @@ def restore_chat():
     en.config(text='What’s on your mind?',font=('Segoe UI',12,'bold'))
     ja.config(text='何か気になることがありますか？');preview(None)
     if memory is None:
-        update('Storage unavailable. This session is in memory only.');return
+        update(storage_warning);return
     try:last=memory.turns(memory.chat,1)
     except sqlite3.Error:
         update('Cannot load this chat. Check local storage.');return
@@ -612,7 +616,7 @@ def new_chat():
 def show_history():
     if busy:return
     if not memory:
-        messagebox.showwarning('History','Local memory is unavailable. Restart after checking your storage.');return
+        messagebox.showwarning('History',storage_warning);return
     from tkinter.scrolledtext import ScrolledText
     end_live();stop()
     win=tk.Toplevel(app);win.title('Type T  ·  Conversation history')
@@ -753,7 +757,11 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
         if not current and use_astra:
             update('Still reading locally. Press Send when the view is ready.');return
         if current:summary=current[0]
-    try:context={} if web else memory.context(text,ident) if memory else dict(history=history[-6:])
+    try:
+        if memory:context=memory.context(text,ident,include_history=not web)
+        else:context={} if web else dict(history=history[-6:])
+    except MissingChat:
+        update('Chat deleted · Nothing sent. Review your request and try again.');return
     except sqlite3.Error:
         update('Could not read history. Check local storage.');return
     data=dict(text=text[:900],astra=use_astra,web=web,local_screen=summary,fast=fast.get(),**context)

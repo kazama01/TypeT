@@ -40,6 +40,21 @@ try:
     assert calls[-1][0]['history']==[] and calls[-1][0]['text']=='A fresh question'
     assert [row['user'] for row in memory.turns(memory.chat)]==['A fresh question']
     stop()
+    # The selection was valid at submit time, but vanished before the read.
+    pinned=memory.chat
+    read_context=memory.context
+    def delete_first(question,ident,**kwargs):
+        assert ident==pinned
+        second.delete(ident)
+        return read_context(question,ident,**kwargs)
+    count=len(calls)
+    with patch.object(memory,'context',delete_first),patch.object(memory,'save') as save:
+        pet.entryvar.set('A question for the deleted chat');pet.send_text();idle()
+        assert 'Chat deleted' in status['text'] and not busy and len(calls)==count
+        save.assert_not_called()
+    assert memory.chat==pinned and [r['user'] for r in second.turns(second.chat)]==['unrelated']
+    memory.ensure_chat()
+    restore()
     grab=Mock(return_value=Image.new('RGB',(600,400),'gray'))
     action_ui._grab_image=grab
     with patch.object(messagebox,'askyesno',return_value=False) as confirm:

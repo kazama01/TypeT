@@ -162,7 +162,8 @@ def _dispatch_click(g,ask,finish):
                 if not pending:return
                 pending=False
                 outcome=completed
-            root.after_cancel(timer)
+            try:root.after_cancel(timer)
+            except tk.TclError:pass  # pending is already false if the timer fires later.
             # Tk can drain either callback first after a slow frame. Honor an
             # on-time click confirmation but never act on a stale inspection.
             if outcome is None or outcome[0]>=deadline or (operation=='inspect' and time.monotonic()>=deadline):
@@ -183,12 +184,17 @@ def _dispatch_click(g,ask,finish):
         if not _uia_slot.acquire(blocking=False):
             update('Previous control request still running · Click cancelled')
             return
-        timer=root.after(round(CLICK_SECONDS*1000),settle)
-        try:threading.Thread(target=task,daemon=True).start()
-        except RuntimeError:
+        timer=None
+        try:
+            timer=root.after(round(CLICK_SECONDS*1000),settle)
+            threading.Thread(target=task,daemon=True).start()
+        except (tk.TclError,RuntimeError):
             _uia_slot.release()
-            completed=(time.monotonic(),False)
-            settle()
+            pending=False
+            if timer is not None:
+                try:root.after_cancel(timer)
+                except tk.TclError:pass
+            update('Control unavailable · Click cancelled')
     def complete(sent):
         if sent is None:update('Click outcome unknown · Check the target before retrying.')
         elif sent:finish('Click sent')
@@ -211,7 +217,8 @@ def _dispatch_click(g,ask,finish):
             if not owner.winfo_viewable() or not messagebox.askyesno(
                     'Type T · Click at pointer',prompt,parent=owner,default='no'):
                 update('Click cancelled');return
-        root.after(180,perform,target,confirm)
+        try:root.after(180,perform,target,confirm)
+        except tk.TclError:update('Control unavailable · Click cancelled')
     bounded('inspect',[point],inspected)
 
 def copy_text(text):
