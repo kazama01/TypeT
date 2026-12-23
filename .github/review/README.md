@@ -47,6 +47,8 @@ Set Actions secret `OPENAI_API_KEY` to a project key with Responses API access. 
 | RESPONSES_REVIEW_EFFORT | medium | low, medium, high, xhigh |
 | RESPONSES_REVIEW_DISABLED | false | true pauses the reviewer |
 
-Where repository policy allows `pull_request_target`, automatic reviews run on open, reopen and synchronization for same-repository PRs targeting main. GitHub currently blocks this event by default on this public repository. The comment command runs independently. Forks and Dependabot are excluded.
+Automatic reviews run when a same-repository PR targeting `main` opens, reopens or receives new commits. The workflow skips forks and events triggered by Dependabot. Automatic reviews use the configured effort and can incur API charges.
+
+GitHub [blocks `pull_request_target` by default on public repositories](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target). In Type T, the [Type T review triggers policy](https://github.com/kazama01/TypeT/settings/actions/rules/39327) allows `pull_request_target` and `issue_comment` specifically for `.github/workflows/responses-review.yml`. If automatic reviews fail before any jobs start, check this policy under **Settings → Actions → Policies**. Keep both events enabled so maintainers can also use `/review`.
 
 The draft check recognizes unresolved root comments from native Codex and marked GitHub Actions comments. Only a maintainer resolves conversations and marks a PR ready.
