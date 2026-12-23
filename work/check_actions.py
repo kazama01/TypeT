@@ -611,6 +611,30 @@ time.sleep(30)"""
     pet.show_chat();pump()
     windows=[pet.chat,pet.pet]
     opacity=[win.attributes('-alpha') for win in windows]
+    assert prefs.permissions['look']=='Automatic'
+    with patch.object(action_ui,'capture_hidden') as capture,patch.object(engine,'reply') as cloud, \
+         patch.object(messagebox,'askyesno',return_value=True) as prompt:
+        for request in ("Look at my screen and don't send it to GPT",
+                        'Read my screen and DON’T upload it, please!',
+                        'Check my screen and keep this local-only.',
+                        'Look at my screen and use local OCR only',
+                        'Analyze my screen and do it without sharing the image',
+                        'Can you see my desktop? No cloud processing.',
+                        'Do not look at my screen.'):
+            run(request)
+            assert status['text']==actions.SCREEN_SKIPPED and not busy
+            assert field.get()==request
+        # A model-requested capture must obey the same restriction.
+        action_ui.dispatch(globals(),('look','Read this window. Do not send anything.'))
+        preview(fake)
+        run('Keep it on this device. No uploads.')
+        assert shot is fake and status['text']==actions.SCREEN_SKIPPED
+        preview(None)
+        capture.assert_not_called()
+        prompt.assert_not_called()
+        cloud.assert_not_called()
+        assert not sent
+    assert not actions.screen_opt_out('Look at my screen and explain why there is no signal')
     for key,command in [('look','Look at my screen'),('save','Take a screenshot')]:
         with patch.object(action_ui,'_grab_image') as grab:
             run(command)

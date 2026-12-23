@@ -22,6 +22,25 @@ ACTIONS={
 }
 def defaults():return {k:v[1] for k,v in ACTIONS.items()}
 
+SCREEN_SKIPPED='Screen sharing skipped as requested · No screen data sent.'
+
+def screen_opt_out(message):
+    """Check the user's original wording before any screen data leaves the PC."""
+    words=re.sub(r"[\W_]+"," ",re.sub(r"['’]","",message.casefold())).strip()
+    if re.search(r'\b(?:local (?:\w+ ){0,3}only|only (?:\w+ ){0,3}local|locally|offline|on device|'
+                 r'(?:use|using) (?:the |my )?local (?:vision|ocr|model|processing)|keep (?:\w+ ){0,4}'
+                 r'(?:private|local|here|on (?:my|this|the) (?:pc|computer|device|machine)))\b',words):
+        return True
+    if re.search(r'\b(?:dont|don t|not|never|avoid|without) (?:ever )?(?:look|see|read|access|record|view)\b',words):
+        return True
+    # Check both orders, including "no uploads" and "it must not be sent".
+    refusal=re.search(r'\b(?:no|not|never|nothing|dont|don t|without|avoid|skip|stop|disable|'
+                      r'refuse|refrain|cannot|cant|mustnt|shouldnt|wont)\b',words)
+    return bool(refusal and re.search(
+        r'\b(?:send(?:ing)?|sent|uploads?|uploading|uploaded|shar(?:e|ed|ing)|transmit(?:ting|ted)?|'
+        r'forward(?:ing|ed)?|leave|leaving|cloud|online|internet|(?:chat ?)?gpt|open ?ai|api|'
+        r'captur(?:e|ing)|screenshots?|external|servers?|network|remote)\b',words))
+
 RULES=[
  ('handoff',r'(?:ask|tell) sky ?dive to (.{1,900})'),
  ('save',r'(?:take|save|capture|grab) (?:a |the )?(?:screen ?shot|screen capture)(?: of (?:my |the )?screen)?|screenshot'),

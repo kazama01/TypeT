@@ -705,7 +705,14 @@ def submit(direct_image=None,requested_route=None,*,screen_question=None,on_scre
             try:action_ui.dispatch(globals(),command)
             except (OSError,tk.TclError,ValueError):update('Desktop command failed. Check the target and try again.')
             return
-    use_astra,text=routing.command(field.get() if screen_question is None else screen_question)
+    request_text=field.get() if screen_question is None else screen_question
+    # Also cover attached previews, local vision summaries and natural-language
+    # requests before routing can strip words or ask the model for an action.
+    if (shot is not None or direct_image is not None or live is not None or
+            'screen' in request_text.casefold() or 'desktop' in request_text.casefold()):
+        if actions.screen_opt_out(request_text):
+            update(actions.SCREEN_SKIPPED);return
+    use_astra,text=routing.command(request_text)
     query=web_lookup.query(text,prefs.web_mode) if direct_image is None else None
     if requested_route=='astra':use_astra=True
     if requested_route=='web':query=text

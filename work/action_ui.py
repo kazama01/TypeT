@@ -240,6 +240,9 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False,save_preview=False):
     owner=pet.chat if floating else root
     field=g['field']
     update=g['update']
+    # Applies to both parsed commands and model-requested screen captures.
+    if kind=='look' and actions.screen_opt_out(arg):
+        update(actions.SCREEN_SKIPPED);return
     if kind=='unsupported':
         update('App unavailable · See Settings → Permissions → Command examples')
         return
