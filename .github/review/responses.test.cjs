@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { review, selectChanges, inlineComments } = require('./responses.cjs');
+const { batchesFor, scopeFor, BATCH_SIZE } = require('./coverage.cjs');
 
 const file = { filename: 'Example.cs', patch: '@@ -7,2 +8,2 @@\n same\n-old\n+new\n@@ -19 +22 @@\n-last\n+next' };
 const finding = { priority: 'P1', anchor: 2, explanation: 'Progress is lost.\n@codex review',
@@ -46,9 +47,14 @@ function fixture() {
   return { options, requests, posted, pulls, response, pull };
 }
 
-test('matches both diff sides across hunks and bounds the input', () => {
-  const { anchors, partial } = selectChanges([file, { ...file, patch: file.patch + '\n+' + 'x'.repeat(17000) }]);
-  assert.equal(partial, true);
+test('matches both diff sides and packs all fragments of oversized lines without renumbering', () => {
+  const length = BATCH_SIZE * 2 + 37;
+  const { changes, anchors } = selectChanges([file, { filename: 'large.py', patch: '@@ -0,0 +1 @@\n+' + 'x'.repeat(length) }]);
+  const batches = batchesFor(changes);
+  assert.equal(batches.length, 4);
+  assert.ok(batches.every(items => items.reduce((n, c) => n + c.patch.length, 0) <= BATCH_SIZE));
+  assert.equal(batches.slice(1).map(([c]) => c.patch.split('5 +')[1]).join(''), 'x'.repeat(length));
+  assert.deepEqual(anchors[4], { path: 'large.py', side: 'RIGHT', line: 1 });
   assert.deepEqual(anchors.slice(0, 4).map(item => [item.side, item.line]),
     [['LEFT', 8], ['RIGHT', 9], ['LEFT', 19], ['RIGHT', 22]]);
   assert.throws(() => inlineComments([{ ...finding, anchor: 0 }], anchors, []), /Invalid review anchor/);
@@ -209,4 +215,189 @@ test('accounts for cache hits and 30-minute writes separately', () => {
   const { usageCost } = require('./orchestration.cjs');
   assert.equal(usageCost('gpt-6.3-astra', { input_tokens: 10000, output_tokens: 1000,
     input_tokens_details: { cached_tokens: 2000, cache_write_tokens: 3000 } }), 0.1108);
+});
+
+function added(filename, lines) {
+  return { filename, status: 'added', changes: lines.length,
+    patch: '@@ -0,0 +1,' + lines.length + ' @@\n' + lines.map(line => '+' + line).join('\n') };
+}
+
+function multiFixture() {
+  const state = manualFixture('/review high');
+  const { options, pulls, posted, pull, response, requests } = state;
+  pulls.listFiles = Array.from({length: 5}, (_, i) =>
+    added('work/unit' + i + '.py', Array.from({ length: 500 }, (_, j) =>
+      'def fn' + j + '(): return "' + String(i).repeat(90) + '"')));
+  pull.changed_files = pulls.listFiles.length;
+  state.peak = 0;
+  let active = 0;
+  options.request = async (url, parameters) => {
+    const req = JSON.parse(parameters.body);
+    requests.push(req);
+    const stage = req.text.format.name;
+    const input = JSON.parse(req.input);
+    let output;
+    if (stage === 'plan') {
+      assert.equal(input.length, 5);
+      output = { logic: 'check interface', rules: 'check tests' };
+    } else if (stage === 'verify') {
+      assert.equal(input.interfaces.length, 5);
+      assert.equal(input.candidates.length, 20);
+      assert.equal(input.changes.length, 5);
+      assert.ok(input.changes.at(-1).excerpt.includes('fn499'));
+      assert.equal(active, 0);
+      output = { findings: input.candidates };
+    } else {
+      active++;
+      state.peak = Math.max(active, state.peak);
+      await new Promise(resolve => setImmediate(resolve));
+      active--;
+      assert.equal(posted.length, 0);
+      assert.equal(req.text.format.schema.properties.findings.maxItems, undefined);
+      assert.ok(req.text.format.schema.required.includes('interfaces'));
+      const ids = [...input.changes[0].patch.matchAll(/^(\d+) \+/gm)].map(m => Number(m[1]));
+      output = { interfaces: 'public API contract',
+        findings: [ids[0],ids.at(-1)].map(anchor => ({ ...finding, anchor })) };
+    }
+    return { ok: true, json: async () => ({ ...response,
+      output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(output) }] }] }) };
+  };
+  return state;
+}
+
+test('full high review covers all lines in bounded parallel waves and posts once after verification', async () => {
+  const state = multiFixture();
+  await review(state.options);
+  const { requests, posted } = state;
+  assert.equal(state.peak, 4);
+  assert.equal(requests.length, 12);
+  assert.ok(requests.every(r => r.reasoning.effort === 'high' && !r.store));
+  assert.equal(requests.at(-1).text.format.name, 'verify');
+  for (const stage of ['logic','rules']) {
+    const ids = requests.filter(r => r.text.format.name === stage).flatMap(r =>
+      JSON.parse(r.input).changes.flatMap(c => [...c.patch.matchAll(/^(\d+) \+/gm)].map(m => Number(m[1]))));
+    assert.deepEqual(ids, Array.from({length: 2500}, (_, i) => i + 1));
+  }
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].comments.length, 10);
+  assert.equal(posted[0].comments.at(-1).line, 500);
+  assert.match(posted[0].body, /2500\/2500 eligible changed lines · 5 batches/);
+});
+
+test('failed, stale, or wrongly anchored batches never publish partial results', async () => {
+  for (const mode of ['stale','failure','anchor']) {
+    const state = multiFixture();
+    const { options, requests, pulls, posted } = state;
+    const original = options.request;
+    options.request = async (url, params) => {
+      const result = await original(url, params);
+      const req = JSON.parse(params.body);
+      if (req.text.format.name === 'logic' && req.input.includes('unit1.py')) {
+        if (mode === 'stale') pulls.get = async () => ({ data: {state:'closed'} });
+        if (mode === 'failure') return {ok:false, status:429};
+        if (mode === 'anchor') return {ok:true, json:async () => state.response};
+      }
+      return result;
+    };
+    if (mode === 'stale') await review(options);
+    else await assert.rejects(review(options), /429|Invalid review anchor/);
+    assert.equal(posted.length, 0);
+    assert.ok(requests.length <= 5);
+  }
+});
+
+test('follow-up runs cover changed code and direct references, reuse other files and support forced full review', async () => {
+  const state = manualFixture('/review high');
+  const { pulls, pull, posted, requests, options } = state;
+  const setFiles = text => {
+    pulls.listFiles = [
+      added('work/dep.py',['def prepare():','    pass']),
+      added('work/action_ui.py',['from dep import prepare',text]),
+      added('work/check.py',['action_ui.dispatch()']),
+      added('work/independent.py',['print(3)'])
+    ];
+    pull.changed_files = pulls.listFiles.length;
+  };
+  setFiles('def dispatch(): pass');
+  const command = options.context.payload.comment;
+  async function run(sha) {
+    pull.head.sha = sha;
+    command.id++;
+    requests.length = 0;
+    await review(options);
+    pulls.listReviews.push({ ...posted.at(-1), user: bot });
+    return JSON.parse(requests.find(r => r.text.format.name === 'logic')?.input ?? '{}').changes?.map(c => c.path);
+  }
+  assert.equal((await run('one')).length, 4);
+  setFiles('def dispatch(): prepare()');
+  assert.deepEqual(await run('two'), ['work/dep.py','work/action_ui.py','work/check.py']);
+  assert.match(posted.at(-1).body, /1 changed, 2 directly related, 1 reused/);
+  await run('two');
+  assert.equal(requests.length, 0);
+  assert.match(posted.at(-1).body, /Estimated cost \$0\.00000/);
+  command.body = '/review high full';
+  assert.equal((await run('two')).length, 4);
+  command.body = '/review high';
+  pull.base.sha = 'different-base';
+  assert.equal((await run('two')).length, 4);
+  pulls.listFiles.pop();
+  pull.changed_files--;
+  assert.equal((await run('three')).length, 3);
+});
+
+test('no partial coverage on missing or truncated text patches, file pagination gaps, or spoofed history', async () => {
+  const { options, requests, pulls, pull, posted } = manualFixture('/review high');
+  pulls.listFiles = [{ filename: 'hidden.py', changes: 2 }];
+  await assert.rejects(review(options), /Missing supported patch/);
+  pulls.listFiles = [{ ...file, changes: 7 }];
+  await assert.rejects(review(options), /Incomplete patch/);
+  pull.changed_files = 2;
+  await assert.rejects(review(options), /Incomplete PR file list/);
+  assert.equal(requests.length, 0);
+  assert.equal(posted.length, 0);
+  const files = [file], { changes } = selectChanges(files);
+  const config = ['config'];
+  const { receipt } = scopeFor({ files, changes, config, reviews: [] });
+  const fake = { user: { login:'writer' }, body:'<!-- responses-review:v1 -->\n' + receipt };
+  assert.equal(scopeFor({ files, changes, config, reviews:[fake] }).selected.length, 1);
+});
+
+test('repeated defects merge without hiding separate defects on one line', () => {
+  const { anchors } = selectChanges([file]);
+  const comments = inlineComments([
+    { ...finding, priority: 'P2', verification: 'alternative test' },
+    finding, { ...finding, explanation: 'A separate defect.' }
+  ], anchors, new Set());
+  assert.equal(comments.length, 2);
+  assert.match(comments[0].body, /P1/);
+  assert.match(comments[1].body, /separate defect/);
+});
+
+test('single-model multi-batch review still verifies once and discards a late revision change', async () => {
+  const { options, requests, posted, pull, response, pulls } = multiFixture();
+  options.environment.REVIEW_MODEL = 'gpt-5.4';
+  options.request = async (url, params) => {
+    const req = JSON.parse(params.body);
+    requests.push(req);
+    assert.equal(req.model, 'gpt-5.4');
+    if (req.text.format.name === 'verify') {
+      assert.equal(JSON.parse(req.input).interfaces.length, 5);
+      pulls.get = async () => ({data:{...pull, base:{sha:'replaced'}}});
+    }
+    return {ok:true, json:async () => ({ ...response, output: [
+      {type:'message',content:[{type:'output_text',text:JSON.stringify({interfaces:'checked',findings:[]})}]}
+    ] })};
+  };
+  await review(options);
+  assert.equal(requests.length, 6);
+  assert.equal(posted.length, 0);
+});
+
+test('changed lines at the end of large files keep their original GitHub line numbers', () => {
+  const f = added('file.py', Array.from({length:4500}, (_, i) => 'print(' + i + ', "very long string here")'));
+  const { changes, anchors } = selectChanges([f]);
+  const parts = batchesFor(changes);
+  assert.ok(parts.length > 1);
+  assert.equal(parts.map(([c]) => c.patch).join('\n'), changes[0].patch);
+  assert.deepEqual(anchors.at(-1), {path:f.filename, side:'RIGHT', line:4500});
 });
