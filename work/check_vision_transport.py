@@ -353,7 +353,7 @@ print('PASS: probe cancellation and timeout reaped descendants')
 # A successful probe can exit while a helper still owns the output handle.
 # Signal that helper at rewind and check that it can no longer move the cursor.
 import tempfile
-def check_late_writer(tmp,apps):
+def check_late_writer(tmp,apps,expired=False):
     ready=Path(tmp)/'ready'
     rewind=Path(tmp)/'rewind'
     spawn_now=Path(tmp)/'spawn'
@@ -380,6 +380,9 @@ ready=Path(sys.argv[2])
 while not ready.exists() or not ready.stat().st_size:time.sleep(.005)
 """
     def launch_probe(command,**kwargs):
+        if expired:
+            assert '--list-devices' in command,'Expired discovery started the vision server'
+            kwargs['cwd']=tmp
         return spawn_suspended([sys._base_executable,'-I','-S','-c',successful_probe,
                            child_code,str(ready),str(rewind),str(spawn_now),str(outcome)],**kwargs)
     terminate=local_vision.kernel.TerminateJobObject
@@ -407,6 +410,21 @@ while not ready.exists() or not ready.stat().st_size:time.sleep(.005)
              patch.object(local_vision.kernel,'CloseHandle',wraps=local_vision.kernel.CloseHandle) as closed:
             if apps:
                 devices=actions._start_apps(['synthetic'],lambda:True,child_env()).decode()
+            elif expired:
+                # Advance only the probe's clock, after real descendant cleanup.
+                clock=Mock(wraps=time)
+                cleanup=local_vision.stop_probe_job
+                def slow_cleanup(job,proc):
+                    cleanup(job,proc)
+                    clock.monotonic.return_value=time.monotonic()+16
+                with patch.object(local_vision,'time',clock),patch.object(Path,'is_file',return_value=True), \
+                     patch.object(local_vision,'stop_probe_job',slow_cleanup):
+                    try:Viewer(threading.Event()).start()
+                    except TimeoutError:pass
+                    else:raise AssertionError('Expired GPU discovery result used')
+                assert not psutil.pid_exists(int(ready.read_text())) and not rewind.exists()
+                closed.assert_called_once()
+                return
             else:
                 devices=probe_devices(threading.Event(),dict(env=child_env(),creationflags=subprocess.CREATE_NO_WINDOW))
             assert outcome.read_text()=='1816'  # ERROR_NOT_ENOUGH_QUOTA
@@ -414,4 +432,5 @@ while not ready.exists() or not ready.stat().st_size:time.sleep(.005)
             closed.assert_called_once()
 for apps in (False,True):
     with tempfile.TemporaryDirectory() as tmp:check_late_writer(tmp,apps)
+with tempfile.TemporaryDirectory() as tmp:check_late_writer(tmp,False,expired=True)
 print('PASS: GPU and app probes denied late children, retired writers before rewind and closed each job once')

@@ -192,23 +192,34 @@ def _save_image(directory,image,allowed):
             if temporary is not None:_remove_capture(temporary)
     return path
 
+def _discard_new_note(handle):
+    # FileDispositionInfo deletes this exact file on close. Never unlink a
+    # path that could have been occupied by another writer after close.
+    delete=ct.c_ubyte(1)
+    if not kernel.SetFileInformationByHandle(w.HANDLE(handle),4,ct.byref(delete),ct.sizeof(delete)):
+        raise ct.WinError(ct.get_last_error())
+
 def _open_note(path):
     import _winapi,msvcrt
-    # OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT and no sharing. A rollback
-    # must never truncate text written by another instance.
-    handle=_winapi.CreateFile(str(path),_winapi.GENERIC_WRITE,0,0,4,0x00200000,0)
-    try:fd=msvcrt.open_osfhandle(handle,os.O_BINARY|os.O_APPEND)
-    except BaseException:
-        _winapi.CloseHandle(handle)
-        raise
-    # OPEN_REPARSE_POINT does not cover hard links. Check the same exclusive
-    # handle that will be used for appending and any short-write rollback.
+    # OPEN_EXISTING or CREATE_NEW, with no sharing and OPEN_REPARSE_POINT.
+    # Only a successful exclusive creation can give us rollback ownership.
+    created=False
+    try:handle=_winapi.CreateFile(str(path),_winapi.GENERIC_WRITE,0,0,3,0x00200000,0)
+    except FileNotFoundError:
+        handle=_winapi.CreateFile(str(path),_winapi.GENERIC_WRITE|0x10000,0,0,1,0x00200000,0)
+        created=True
+    fd=None
     try:
+        fd=msvcrt.open_osfhandle(handle,os.O_BINARY|os.O_APPEND)
         if os.fstat(fd).st_nlink!=1:raise OSError('Expected a single link to Notes.txt')
+        return os.fdopen(fd,'ab',buffering=0),created
     except BaseException:
-        os.close(fd)
+        try:
+            if created:_discard_new_note(handle)
+        finally:
+            if fd is None:_winapi.CloseHandle(handle)
+            else:os.close(fd)
         raise
-    return os.fdopen(fd,'ab',buffering=0)
 
 _note_writer=threading.Lock()
 def append_note(text,allowed=None):
@@ -228,15 +239,22 @@ def _append_note(path,text,allowed):
         try:
             with output_commits['note']:
                 if 'note' in output_pending or (allowed is not None and not allowed()):return None
-                f=_open_note(path)
-                if 'note' in output_pending or (allowed is not None and not allowed()):return None
-                before=f.seek(0,os.SEEK_END)
-                if 'note' in output_pending or (allowed is not None and not allowed()):return None
+                f,created=_open_note(path)
+                committed=False
+                before=None
                 try:
+                    if 'note' in output_pending or (allowed is not None and not allowed()):return None
+                    before=f.seek(0,os.SEEK_END)
+                    if 'note' in output_pending or (allowed is not None and not allowed()):return None
                     if f.write(data)!=len(data):raise OSError('Incomplete note')
+                    committed=True
                 except BaseException:
-                    f.truncate(before)
+                    if not created and before is not None:f.truncate(before)
                     raise
+                finally:
+                    if created and not committed:
+                        import msvcrt
+                        _discard_new_note(msvcrt.get_osfhandle(f.fileno()))
         finally:
             if f is not None:f.close()
     return path

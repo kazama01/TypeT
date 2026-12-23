@@ -7,6 +7,7 @@ import actions,action_policy
 from local_vision import capture_size
 
 CAPTURE_SECONDS=8
+RESTORE_RETRIES=16
 CLICK_SECONDS=5
 _uia_slot=threading.Lock()
 
@@ -20,6 +21,24 @@ def authorized(g,epoch,required,confirmed):
 
 def _grab_image(deadline,allowed):
     return isolated.run('capture',[],deadline,allowed,allowed)
+
+def _recover_opacity(window,alpha):
+    """Last resort on Windows when Tk keeps rejecting a restore."""
+    import ctypes as ct
+    from ctypes import wintypes as w
+    restored=False
+    try:
+        if not window.winfo_exists():return True
+        # Keep the pet's transparent color key, and change only its alpha.
+        hwnd=w.HWND(actions.user.GetAncestor(window.winfo_id(),2))
+        color,opacity,flags=w.DWORD(),ct.c_ubyte(),w.DWORD()
+        if actions.user.GetLayeredWindowAttributes(hwnd,ct.byref(color),ct.byref(opacity),ct.byref(flags)):
+            restored=bool(actions.user.SetLayeredWindowAttributes(hwnd,color,round(255*float(alpha)),flags.value|2))
+    except (tk.TclError,OSError):pass
+    # Synchronize Tk's cached opacity too, if the window manager accepts it.
+    try:window.tk.call('wm','attributes',window._w,'-alpha',alpha)
+    except tk.TclError:return restored
+    return True
 
 def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     """Hide and restore windows on Tk. Only the worker touches screenshot pixels."""
@@ -40,6 +59,7 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     deadline=time.monotonic()+CAPTURE_SECONDS
     running=False
     timer=None
+    retries=RESTORE_RETRIES
     changed=threading.Event()
     def can_grab():
         return g['chat_epoch']==chat and not changed.is_set() and allowed()
@@ -56,16 +76,32 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
         g['_capture_pending']='expired' if running else None
         if not running:g.pop('_capture_epoch',None)
     def restore():
+        nonlocal retries
         retry=[]
         for window,alpha in visible:
             try:
                 if window.winfo_exists():window.attributes('-alpha',alpha)
+                if hasattr(window,'_capture_alpha'):del window._capture_alpha
             except tk.TclError:retry.append((window,alpha))
         visible[:]=retry
         if retry:
-            # Keep the original alpha across Tk turns. Retrying cleanup must
-            # never retain or deliver the failed capture's image.
-            root.after(50,retry_restore)
+            if retries:
+                retries-=1
+                try:
+                    root.after(50,retry_restore)
+                    return False
+                except tk.TclError:pass
+            recovered=True
+            for window,alpha in retry:
+                # Tk can still report zero after a native repair. Never take
+                # that temporary value as the next capture's starting opacity.
+                window._capture_alpha=alpha
+                if not _recover_opacity(window,alpha):recovered=False
+            visible.clear()
+            release_slot()
+            if g['chat_epoch']==chat:
+                g['update']('Window recovery needed · Nothing sent. Restart Type T.' if not recovered
+                            else 'Window visibility restored · Capture cancelled.')
             return False
         release_slot()
         return True
@@ -123,7 +159,8 @@ def capture_hidden(g,windows,scale,ready,delay=250,allowed=lambda:True):
     # disappearing auxiliary window or a rejected timer must unlock the UI.
     try:
         candidates=dict.fromkeys([*windows,root,*toplevels(root)])
-        visible=[(w,w.attributes('-alpha')) for w in candidates if w.winfo_ismapped()]
+        visible=[(w,w.attributes('-alpha') or getattr(w,'_capture_alpha',0))
+                 for w in candidates if w.winfo_ismapped()]
         timer=root.after(round(CAPTURE_SECONDS*1000),complete,None,True)
     except tk.TclError:
         g['update']('Screen capture unavailable.')

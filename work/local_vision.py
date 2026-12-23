@@ -116,8 +116,12 @@ def probe_devices(stop,options,timeout=15):
         # Descendants inherit the file position. Rewind only after the job
         # has stopped all writers and released its handle.
         if stop.is_set():return None
+        if time.monotonic()>=deadline:raise TimeoutError('GPU discovery timed out')
         output.seek(0)
-        return output.read(1024*1024).decode(errors='replace')
+        devices=output.read(1024*1024).decode(errors='replace')
+    if stop.is_set():return None
+    if time.monotonic()>=deadline:raise TimeoutError('GPU discovery timed out')
+    return devices
 
 class OwnershipPending(RuntimeError):
     """The server-side socket is not visible in the Windows TCP table yet."""

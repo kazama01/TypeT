@@ -129,9 +129,9 @@ try:
     notes.write_bytes(seed)
     actual_note=actions._open_note
     def interrupted(path):
-        raw=actual_note(path)
+        raw,created=actual_note(path)
         def short(data):
-            try:second=actual_note(path)
+            try:second,_=actual_note(path)
             except PermissionError:pass
             else:
                 second.close()
@@ -139,7 +139,7 @@ try:
             return raw.write(data[:len(data)//2])
         writer=Mock(wraps=raw)
         writer.write.side_effect=short
-        return writer
+        return writer,created
     with patch.object(actions,'_open_note',interrupted):
         try:actions.append_note('retry')
         except OSError as exc:assert str(exc)=='Incomplete note'
@@ -148,6 +148,31 @@ try:
     actions.append_note('retry')
     assert notes.read_bytes()==seed+b'retry\r\n'
     notes.unlink()
+    # Revoke after a real exclusive open. Only rollback files we created,
+    # including when a previously existing file happened to be empty.
+    def pause_note(path):
+        opened=actual_note(path)
+        waiting.set()
+        assert resume.wait(3)
+        return opened
+    for content in (None,b'',seed):
+        if content is not None:notes.write_bytes(content)
+        waiting.clear();resume.clear();results.clear()
+        epoch=action_ui.generation(globals(),('note',))
+        with patch.object(actions,'_open_note',pause_note):
+            thread=threading.Thread(target=publish)
+            thread.start()
+            try:
+                assert waiting.wait(2)
+                save_preferences(replace(original,permissions={**original.permissions,'note':'Blocked'}))
+                assert 'note' in actions.output_pending
+            finally:resume.set();thread.join(3)
+            assert results==[None]
+        if content is None:assert not notes.exists()
+        else:
+            assert notes.read_bytes()==content
+            notes.unlink()
+        pump(.15);save_preferences(original)
     # A settings change queued while the file seeks must prevent the write,
     # even though the old generation remains current until the lock clears.
     def slow_seek(*args):
@@ -158,7 +183,7 @@ try:
     epoch=action_ui.generation(globals(),('note',))
     file=Mock()
     file.seek.side_effect=slow_seek
-    with patch.object(actions,'_open_note',return_value=file):
+    with patch.object(actions,'_open_note',return_value=(file,False)):
         thread=threading.Thread(target=publish)
         thread.start()
         try:
@@ -184,7 +209,7 @@ try:
         def close(self):
             waiting.set()
             resume.wait(3)
-    with patch.object(actions,'_open_note',return_value=SlowNote()):
+    with patch.object(actions,'_open_note',return_value=(SlowNote(),False)):
         first_note=threading.Thread(target=publish)
         second_note=threading.Thread(target=publish)
         first_note.start()
@@ -202,7 +227,7 @@ try:
     # must finish before revocation takes effect, without blocking Tk.
     def stalled_open(path):
         waiting.set();assert resume.wait(3)
-        return SlowNote()
+        return SlowNote(),False
     actual_rename=Path.rename
     def stalled_rename(*args):
         waiting.set();assert resume.wait(3)
@@ -367,6 +392,28 @@ try:
         assert not _capture_pending and not busy and not delivered
         assert all(thread is threading.main_thread() for thread in restore_attempts)
         assert attributes('-alpha')==original_alpha and app.attributes('-alpha')==alpha
+    # A lasting Tk error must leave the native window usable. The next
+    # capture must restore the real alpha even if Tk cached zero.
+    import ctypes as ct
+    restore_attempts.clear()
+    unblock_restore=False
+    with patch.object(other,'attributes',reject_restore),patch.object(action_ui,'RESTORE_RETRIES',2):
+        update('Capturing',True)
+        action_ui.capture_hidden(globals(),[other,app],None,delivered.append,delay=0)
+        pump(.55)
+        assert len(restore_attempts)==3 and not delivered and not busy and not _capture_pending
+        hwnd=ct.c_void_p(actions.user.GetAncestor(other.winfo_id(),2))
+        native_alpha=ct.c_ubyte()
+        assert actions.user.GetLayeredWindowAttributes(hwnd,None,ct.byref(native_alpha),None)
+        assert abs(native_alpha.value-255*original_alpha)<1
+    def finish_recovery(image):
+        delivered.append(image)
+        update('Ready')
+    update('Capturing',True)
+    action_ui.capture_hidden(globals(),[other,app],None,finish_recovery,delay=0)
+    pump(.35)
+    assert len(delivered)==1 and not _capture_pending and attributes('-alpha')==original_alpha
+    delivered.clear()
     attributes('-alpha',1)
     started=threading.Event()
     cancelled=threading.Event()
