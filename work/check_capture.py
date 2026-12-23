@@ -49,6 +49,20 @@ try:
     app.attributes('-alpha',1)
     live=threading.Event()
     live.since=0;live.mode='Intel + OCR';live.visual=live.words=None;live.failed=False
+    errors=[]
+    app.tk.createcommand('bgerror',errors.append)
+    for via_button in (True,False):
+        read_scene();pump(.08)
+        window=next(w for w in app.winfo_children() if isinstance(w,tk.Toplevel) and w.title().startswith('Local vision'))
+        def polling():
+            return [i for i in app.tk.call('after','info') if str(app.tk.call('after','info',i)[0]).endswith('tick')]
+        timers=set(polling())
+        if via_button:click(window,'Close')
+        else:app.tk.call(window.protocol('WM_DELETE_WINDOW'))
+        assert not window.winfo_exists() and timers-set(polling())
+        pump(.4)
+        assert not errors,errors
+    app.tk.deletecommand('bgerror')
     first=Image.new('RGB',(480,320),(255,0,0))
     second=first.copy()
     second.putpixel((1,1),(0,130,0))

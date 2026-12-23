@@ -1,4 +1,5 @@
 """Local command interface shared by pet, full window and microphone."""
+import time
 import tkinter as tk
 import comtypes
 from tkinter import messagebox,simpledialog
@@ -181,7 +182,25 @@ def dispatch(g,command,*,confirm=False,preserve_draft=False):
                 win.destroy();update('Search results hidden · Retry when the chat is visible.');return
             finish(f'{len(paths)} file matches'+(' · Partial results' if partial else ''))
             win.grab_set();win.focus_force()
-        g['worker'](lambda:actions.search(arg),results,'Search unavailable.',cue='work')
+        deadline=time.monotonic()+actions.SEARCH_SECONDS
+        def expired():
+            nonlocal timer
+            timer=None
+            update('Search timed out · Try again.')
+        def search():
+            # Route errors through the same deadline guard as successful results.
+            try:return actions.search(arg)
+            except TimeoutError:return 'Search timed out · Try again.'
+            except Exception:return 'Search unavailable.'
+        def completed(result):
+            if timer is None:return
+            root.after_cancel(timer)
+            if time.monotonic()>=deadline:expired()
+            elif isinstance(result,str):update(result)
+            else:results(result)
+        timer=root.after(round(actions.SEARCH_SECONDS*1000),expired)
+        try:g['worker'](search,completed,cue='work')
+        except RuntimeError:completed('Search unavailable.')
     elif kind=='note':
         g['worker'](lambda:actions.append_note(arg),
                     lambda _:finish('Added to Documents / Type T / Notes.txt'),'Could not save note.')

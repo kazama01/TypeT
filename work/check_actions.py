@@ -171,7 +171,37 @@ try:
         run('Add a note retry later');idle()
         assert 'Could not save note' in status['text'] and field.get()=='Add a note retry later'
         assert all(str(widget['state'])=='normal' for widget in (field,send,mic,clear))
-    run('Find files named Notes');pump(.35);assert app.grab_current();app.grab_current().destroy()
+    run('Find files named Notes');idle();assert app.grab_current();app.grab_current().destroy()
+    sample=base/'Documents'/'Sample 日本.txt'
+    sample.parent.mkdir(exist_ok=True)
+    sample.touch()
+    assert actions.search('日本')==([sample],False)
+    # Simulate enumeration stuck in a system call, even past the soft deadline.
+    spawn=actions.subprocess.run
+    def stuck_child(argv,**kwargs):
+        return spawn([*argv[:-1],'-c','import time; time.sleep(30)'],**kwargs)
+    with patch.object(actions,'SEARCH_SECONDS',.25),patch.object(actions.subprocess,'run',stuck_child):
+        start=time.monotonic()
+        try:actions.search('Notes')
+        except TimeoutError:pass
+        else:raise AssertionError('Blocked search should be terminated')
+        assert time.monotonic()-start<3
+    for fail in (False,True):
+        gate=threading.Event()
+        released=threading.Event()
+        def blocked(arg):
+            gate.wait(3)
+            released.set()
+            if fail:raise OSError()
+            return [sample],False
+        with patch.object(actions,'SEARCH_SECONDS',.25),patch.object(actions,'search',blocked):
+            run('Find files named Notes')
+            idle()
+            assert not released.is_set() and 'timed out' in status['text'] and field['state']=='normal'
+            assert field.get()=='Find files named Notes'
+            update('New status')
+            gate.set();pump(.25)
+            assert released.is_set() and not app.grab_current() and status['text']=='New status'
     for switch in (pet.hide_chat,pet.settings):
         gate=threading.Event()
         def delayed(arg):

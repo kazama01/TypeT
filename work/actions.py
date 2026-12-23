@@ -1,7 +1,7 @@
 """Explicit Type T desktop commands. Only parse the current user input."""
 import ctypes as ct
 from ctypes import wintypes as w
-import datetime,json,os,re,subprocess,tempfile,time,winreg
+import datetime,json,os,re,subprocess,sys,tempfile,time,winreg
 from pathlib import Path
 from child_env import child_env
 
@@ -107,20 +107,20 @@ def append_note(text):
     with path.open('a',encoding='utf8') as f:f.write(text+'\n')
     return path
 
+SEARCH_SECONDS=8
 def search(term):
-    end=time.monotonic()+8
-    skip={'node_modules','library','obj','temp','__pycache__','appdata','packages'}
-    found=[]
-    for root in [folder(k) for k in ('Desktop','Downloads','Documents','Pictures')]:
-        for base,dirs,names in os.walk(root):
-            dirs[:]=[d for d in dirs if not d.startswith('.') and d.casefold() not in skip
-                     and not (Path(base)/d).is_junction() and not (Path(base)/d).is_symlink()]
-            for name in names:
-                if not name.startswith('.') and term.casefold() in name.casefold():
-                    found.append(Path(base)/name)
-                    if len(found)>=40:return found,True
-            if time.monotonic()>end:return found,True
-    return found,False
+    # Redirected folders can block inside a single directory read. Keep all
+    # filesystem enumeration in a child that subprocess.run can kill and reap.
+    end=time.monotonic()+SEARCH_SECONDS
+    roots=[str(folder(k)) for k in ('Desktop','Downloads','Documents','Pictures')]
+    request=json.dumps([term,roots,end-.5]).encode('ascii')
+    try:
+        result=subprocess.run([sys.executable,'-I','-S',str(Path(__file__).with_name('file_search.py'))],
+            input=request,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,env=child_env(),timeout=SEARCH_SECONDS)
+    except subprocess.TimeoutExpired as exc:raise TimeoutError() from exc
+    paths,partial=json.loads(result.stdout)
+    return [Path(p) for p in paths],partial
 
 def launch(name):
     # Never substitute user text into PowerShell or execute a user-supplied path.

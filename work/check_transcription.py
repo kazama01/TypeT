@@ -46,6 +46,12 @@ def verify_cloud():
         assert engine.recognize(buf,shared)==('Unity','GPT-Transcribe')
         assert prompts==[None,cloud.vocabulary]
         local.assert_not_called()
+        for missing in ({},{'text':None},{'text':42},{'text':'   '}):
+            buf.seek(0,2)
+            api.create=lambda **kwargs:SimpleNamespace(usage=result.usage,**missing)
+            text,source=engine.recognize(buf,cloud)
+            assert text=='local' and 'Local fallback' in source and buf.tell()==0
+            local.assert_called_with(buf,cloud.vocabulary)
         for exc,reason in ((TypeError(),'settings'),(TimeoutError(),'temporarily')):
             def failed(*,model,file,timeout,prompt=None):raise exc
             api.create=failed

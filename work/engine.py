@@ -53,7 +53,8 @@ def recognize(buf,prefs):
                 stats=routing.spending.summary(audio_seconds=result.usage.seconds)
                 routing.spending.changes.put(stats)
             except Exception:routing.spending.changes.put(None)
-            if result.text.strip():return result.text.strip(),'GPT-Transcribe'
+            text=getattr(result,'text',None)
+            if isinstance(text,str) and text.strip():return text.strip(),'GPT-Transcribe'
             source='Local fallback · No cloud speech detected'
         buf.seek(0)
     return transcribe(buf,prefs.vocabulary),source

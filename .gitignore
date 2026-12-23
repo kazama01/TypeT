@@ -16,6 +16,7 @@
 !/work/acknowledgments.py
 !/work/action_ui.py
 !/work/actions.py
+!/work/file_search.py
 !/work/audio_duck.py
 !/work/companion_motion.py
 !/work/desktop.py

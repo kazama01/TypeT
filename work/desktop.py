@@ -270,11 +270,17 @@ def read_scene(event=None):
     hwnd=ctypes.windll.user32.GetAncestor(ctypes.c_void_p(win.winfo_id()),2)
     ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd),0x11)
     token=live
+    timer=None
+    def cancel_tick(event):
+        if event.widget is win and timer is not None:win.after_cancel(timer)
+    win.bind('<Destroy>',cancel_tick)
     def tick():
+        nonlocal timer
+        timer=None
         if live is not token:win.destroy();return
         refresh_scene(token)
         caption.config(text=scene[0] if scene else 'Reading the screen locally…')
-        win.after(350,tick)
+        timer=win.after(350,tick)
     tick()
 mini.bind('<Button-1>',read_scene)
 liveinfo.bind('<Button-1>',read_scene)
